@@ -29,6 +29,27 @@ test("page excerpts exclude editor contents, hidden text and form data", () => {
     dom.window.close();
 });
 
+test("excerpts omit collapsed details and hidden roots before model analysis", () => {
+    const dom = new JSDOM(`<details><summary>Shipping</summary>private <b>private</b></details>
+        <details open><summary>Stock</summary>Available</details>`, {runScripts:"outside-only"});
+    const excerpt = () => dom.window.eval(source + "\ntabPilotPageExcerpt()").text;
+    assert.equal(excerpt(), "Shipping\nStock\nAvailable");
+    dom.window.document.body.style.display = "none";
+    assert.equal(excerpt(), "");
+    dom.window.document.body.style.display = "";
+    dom.window.document.documentElement.hidden = true;
+    assert.equal(excerpt(), "");
+    dom.window.close();
+});
+
+test("local price matches do not consume an ID from the previous table cell", async () => {
+    const browser = { permitted: permit, readPage: async () => ({
+        title: "Catalog", heading: "SKU", text: "42\n€199\n73\n$ 179\n79 EUR"
+    }) };
+    const { sheet } = await readPages({ browser }, { kind: "comparison", pages });
+    assert.equal(sheet.rows[0][4], "€199, $ 179, 79 EUR");
+});
+
 test("comparison reads different selected tabs concurrently in selection order without model requests", async () => {
     const started = [], first = Promise.withResolvers();
     const browser = { permitted: permit, readPage(id, fn, url) {

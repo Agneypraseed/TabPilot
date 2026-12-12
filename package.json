@@ -10,6 +10,7 @@
     "agent": "node agent.mjs",
     "practice": "node verification/practice-server.mjs",
     "verify:meta": "node verification/live-meta.mjs",
+    "verify:ember": "node verification/live-ember-features.mjs",
     "test": "node --test test/*.test.mjs",
     "vendor:markdown": "node scripts/vendor-markdown.mjs",
     "build:extension": "node scripts/build-extension.mjs"

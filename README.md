@@ -127,3 +127,7 @@ The developer MCP server also offers `notifications_status` and `notifications_s
 Run `npm test` for the automated suite. Run `npm run build:extension` after changing bundled runtime sources; commit the generated browser assets with the source change. The local practice page is available with `npm run practice`.
 
 For a live Meta test with the developer server, pair the extension, open a fresh practice page and run `npm run verify:meta -- muse-ember-1.1`. This uses your Meta API key, submits a disposable order on the local practice page and exercises screenshot-based controls.
+
+Run `npm run verify:ember` to test the unpacked extension with Muse Ember 1.1. **This makes billable Meta requests.** Set `META_API_KEY` in your environment or in `.env.local`. The test uses Edge on Windows by default. Set `TABPILOT_BROWSER` to the executable path for another Chromium build that supports loading unpacked extensions in headless mode.
+
+The test opens two local sample shops in a temporary profile. It checks highlights, tab comparisons, extraction, file downloads, a scheduled workflow, multi-page collection and usage limits. The dollar rates are synthetic and only verify the calculation. The test removes its profile and downloads on exit. Live checks run separately from `npm test`.

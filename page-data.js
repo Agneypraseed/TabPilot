@@ -3,17 +3,24 @@ function tabPilotPageExcerpt() {
     const root = document.body;
     if (!root) return { text: "", title: "", heading: "" };
     const excluded = 'script,style,noscript,template,textarea,input,select,option,svg,canvas,[contenteditable]:not([contenteditable="false"]),[aria-hidden="true"],[hidden],[role="textbox"]';
+    function hidden(element) {
+        if (element.matches(excluded)) return true;
+        const style = getComputedStyle(element);
+        return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+            style.opacity === "0" || style.contentVisibility === "hidden";
+    }
+    // TreeWalker skips its root. Closed details render only their first direct summary.
+    if (hidden(document.documentElement) || hidden(root)) return { text: "", title: "", heading: "" };
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
-            if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
-            if (node.matches(excluded)) return NodeFilter.FILTER_REJECT;
-            const style = getComputedStyle(node);
-            return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
-                style.opacity === "0" || style.contentVisibility === "hidden" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+            const parent = node.parentElement;
+            if (parent.localName === "details" && !parent.open && node !== parent.querySelector(":scope > summary"))
+                return NodeFilter.FILTER_REJECT;
+            return node.nodeType === Node.TEXT_NODE || !hidden(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
         }
     });
     let node, text = "", heading = "", visited = 0;
-    if (!root.matches(excluded)) while ((node = walker.nextNode())) {
+    while ((node = walker.nextNode())) {
         if (++visited > 10000 || text.length >= 16000) break;
         if (node.nodeType !== Node.TEXT_NODE) continue;
         const part = node.data.slice(0, 16001).replace(/\s+/g, " ").trim();
@@ -46,7 +53,8 @@ async function tabPilotReadPages({ browser, runtimeAgent }, { kind, pages, analy
     if (!analysis) {
         if (!comparing) throw new Error("Select the columns to extract.");
         const rows = excerpts.map(({ heading, text }, i) => {
-            const prices = text.match(/(?:[$€£₹¥]\s*\d[\d.,]*|\d[\d.,]*\s*(?:[$€£₹¥]|USD\b|EUR\b|GBP\b|INR\b))/gi) || [];
+            // A symbol on the next line starts a new value, e.g. a price after a numeric SKU.
+            const prices = text.match(/(?:[$€£₹¥]\s*\d[\d.,]*|\d[\d.,]*(?: *[$€£₹¥]|\s*(?:USD|EUR|GBP|INR)\b))/gi) || [];
             return [...sources[i], heading, [...new Set(prices)].slice(0, 4).join(", ").slice(0, 250), text.slice(0, 320).replace(/\s+/g," ")];
         });
         return { ok: true, sheet: { name: "Tab comparison", headers: ["#", "Title", "Site", "Heading", "Prices found", "Excerpt"], rows } };
