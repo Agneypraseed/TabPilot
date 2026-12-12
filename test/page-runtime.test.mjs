@@ -16,7 +16,8 @@ export function page(html) {
         crypto: globalThis.crypto, innerWidth: 1000, innerHeight: 800, scrollX: 0, scrollY: 0, devicePixelRatio: 1,
         Event: window.Event, Map, setTimeout, clearTimeout, MutationObserver: window.MutationObserver });
     vm.runInContext(source, context);
-    return { document, run: (operation, args = {}) => context.tabPilotPage(operation, args) };
+    return { document, run: (operation, args = {}) => context.tabPilotPage(operation, args),
+        visual: () => context.__tabPilotPointerV3 };
 }
 
 test("snapshot exposes named visible targets and redacts password values", () => {
@@ -80,4 +81,54 @@ test("closed-shadow cursor stays out of observations and does not stale screensh
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(fixture.run("fingerprint").revision, revision);
     assert.equal(host.isConnected, false);
+});
+
+test("page reading, typed fields and clicks have separate hints outside observations and capture", async t => {
+    const fixture = page('<input aria-label="Private name" type="password" value="sensitive"><button>Submit</button>');
+    t.after(() => fixture.run("pointer", { visible: false }));
+    const before = fixture.run("fingerprint");
+    const snapshot = fixture.run("snapshot", { highlight: true });
+    const { host, cursor, target, badge } = fixture.visual();
+    assert.equal(host.getAttribute("aria-hidden"), "true");
+    assert.equal(host.hasAttribute("inert"), true);
+    assert.equal(host.shadowRoot, null);
+    assert.match(host.style.cssText, /pointer-events:\s*none/);
+    assert.equal(cursor.hidden, true);
+    assert.equal(target.classList.contains("read"), true);
+    assert.match(badge.textContent, /Reading page/);
+    fixture.run("pointer", { action: "fill", ref: snapshot.elements[0].ref, x: 60, y: 35 });
+    assert.equal(cursor.hidden, false);
+    assert.equal(target.classList.contains("read"), false);
+    assert.equal(target.hidden, false);
+    assert.equal(target.style.width, "108px");
+    assert.match(badge.textContent, /Filling field/);
+    assert.doesNotMatch(badge.textContent, /Private name|sensitive/);
+    fixture.run("pointer", { action: "click", ref: snapshot.elements[1].ref, x: 60, y: 35, pressed: true });
+    assert.match(badge.textContent, /Clicking/);
+    const next = fixture.run("snapshot");
+    assert.doesNotMatch(JSON.stringify(next), /Clicking|Reading page|sensitive/);
+    assert.equal(next.elements.length, snapshot.elements.length);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fixture.run("fingerprint", { visible: false }).revision, before.revision);
+    assert.equal(host.isConnected, false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fixture.run("fingerprint").revision, before.revision);
+});
+
+test("reduced motion skips click animation, repeated actions renew the same cue and cleanup removes it", t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const fixture = page("<button>Press</button>");
+    const win = fixture.document.defaultView;
+    const previous = win.matchMedia;
+    win.matchMedia = () => ({ matches: true });
+    t.after(() => { win.matchMedia = previous; });
+    fixture.run("snapshot", { highlight: true });
+    const visual = fixture.visual();
+    visual.ripple.animate = () => assert.fail("Click motion should be disabled");
+    t.mock.timers.tick(1000);
+    assert.equal(fixture.run("pointer", { action: "click", x: 30, y: 50, pressed: true }).reducedMotion, true);
+    t.mock.timers.tick(1000);
+    assert.equal(visual.host.isConnected, true);
+    t.mock.timers.tick(300);
+    assert.equal(visual.host.isConnected, false);
 });

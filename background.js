@@ -1,4 +1,6 @@
 importScripts("page-runtime.js");
+importScripts("page-extract.js");
+importScripts("page-data.js");
 importScripts("tab-access.js");
 importScripts("browser-controller.js");
 importScripts("downloads-controller.js");
@@ -66,6 +68,8 @@ async function runtimeAgent(method,payload={}) {
     }
     await runtimeConfigurationQueue;
     const mode=await getExecutionMode();
+    if((method==='analyze-pages' || method.startsWith('usage-')) && payload.executionMode!==mode)
+        throw new Error('Execution mode changed. Review your selection and try again.');
     if(method==='model-test') {
         if(payload.executionMode!==mode) throw new Error('Execution mode changed. Reopen Settings and test again.');
         // Never forward extension drafts to the developer server, including after a mode switch.
@@ -161,13 +165,22 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!["tabpilot:snapshot", "tabpilot:connect", "tabpilot:bridge-status", "tabpilot:access", "tabpilot:agent", "tabpilot:ui-state", "tabpilot:disconnect", "tabpilot:test-alert", "tabpilot:runtime-rpc", "tabpilot:runtime-event"].includes(message?.type)) return false;
+    if (!["tabpilot:snapshot", "tabpilot:read-pages", "tabpilot:connect", "tabpilot:bridge-status", "tabpilot:access", "tabpilot:agent", "tabpilot:ui-state", "tabpilot:disconnect", "tabpilot:test-alert", "tabpilot:runtime-rpc", "tabpilot:runtime-event"].includes(message?.type)) return false;
 
     // Only our extension pages can request snapshots through this handler.
     const ownExtensionPage = typeof sender.url === "string" && sender.url.startsWith(`chrome-extension://${chrome.runtime.id}/`);
     if (sender.id !== chrome.runtime.id || (sender.tab && !ownExtensionPage)) {
         sendResponse({ ok: false, error: "Snapshots must be requested by an extension page." });
         return false;
+    }
+    if (message.type === "tabpilot:read-pages") {
+        if (!ownExtensionPage || new URL(sender.url).pathname !== "/sidepanel.html") {
+            sendResponse({ok:false, error:"Open the TabPilot workspace to read page data."});
+            return false;
+        }
+        tabPilotReadPages({browser, runtimeAgent}, message).then(sendResponse,
+            error => sendResponse({ok:false, error:error.message}));
+        return true;
     }
 
     if (message.type === 'tabpilot:runtime-rpc' || message.type === 'tabpilot:runtime-event') {
@@ -246,7 +259,7 @@ function requestAgent(method, payload = {}) {
     if (agentRequests.size >= 8) return Promise.reject(new Error("Wait for the previous agent command."));
     const id = crypto.randomUUID();
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { agentRequests.delete(id); reject(new Error("Agent command timed out. Restart the bridge if it is out of date.")); }, method === "model-test" ? 25000 : 10000);
+        const timer = setTimeout(() => { agentRequests.delete(id); reject(new Error("Agent command timed out. Restart the bridge if it is out of date.")); }, ["model-test","analyze-pages"].includes(method) ? 26000 : 10000);
         agentRequests.set(id, { resolve, reject, timer });
         bridgeSocket.send(JSON.stringify({ type: "agent-request", id, method, payload }));
     });
@@ -311,7 +324,7 @@ async function connectBridge(token) {
                 if (pending) {
                     clearTimeout(pending.timer);
                     agentRequests.delete(message.id);
-                    if (message.ok) { if (message.state) publishAgentState(message.state); pending.resolve({ ok: true, state: message.state, history: message.history, check: message.check }); }
+                    if (message.ok) { if (message.state) publishAgentState(message.state); pending.resolve({ ok: true, state: message.state, history: message.history, check: message.check, usage: message.usage, analysis: message.analysis }); }
                     else pending.reject(new Error(message.error || "Agent request failed."));
                 }
                 return;

@@ -6,6 +6,8 @@
     <title>TabPilot</title>
     <script src="theme.js"></script>
     <link rel="stylesheet" href="sidepanel.css" />
+    <link rel="stylesheet" href="usage-panel.css" />
+    <link rel="stylesheet" href="spreadsheet.css" />
   </head>
   <body>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -129,6 +131,8 @@
       <nav class="view-tabs" aria-label="Workspace views">
         <button id="agent-tab" aria-pressed="true">Agent</button>
         <button id="tasks-tab" aria-pressed="false">Tasks</button>
+        <button id="workflows-tab" aria-pressed="false">Workflows</button>
+        <button id="data-tab" aria-pressed="false">Data</button>
         <button id="history-tab" aria-pressed="false">History</button>
       </nav>
       <main id="conversation" tabindex="0" aria-label="Agent conversation">
@@ -153,6 +157,7 @@
           aria-live="polite"
           aria-relevant="additions text"
         ></div>
+        <button type="button" class="text-button" id="save-workflow" hidden>Save as workflow</button>
         <figure id="observation" hidden>
           <button
             id="expand-image"
@@ -213,6 +218,95 @@
         <section id="history-review" aria-label="Review before continuing" hidden>
           <h2>Review before continuing</h2>
           <div id="task-recovery" class="specialist-progress"></div>
+        </section>
+      </section>
+      <section id="workflows-view" class="tools-view" hidden aria-label="Reusable workflows">
+        <div class="tools-heading">
+          <h2 tabindex="-1" id="workflow-heading">Workflows</h2>
+          <button type="button" id="workflow-new" class="secondary">+ New</button>
+        </div>
+        <div id="workflow-library">
+          <p class="help">Reuse a task on the selected tab. Review its instructions before running or scheduling it.</p>
+          <h3>My workflows</h3>
+          <div id="workflow-saved"></div>
+          <h3>Starter templates</h3>
+          <div id="workflow-templates"></div>
+        </div>
+        <form id="workflow-editor" class="tools-form" hidden>
+          <label for="workflow-name">Workflow name</label>
+          <input id="workflow-name" maxlength="80" required placeholder="Weekly project brief" />
+          <label for="workflow-prompt">Task instructions</label>
+          <textarea id="workflow-prompt" maxlength="12000" rows="6" required placeholder="Summarize updates about {{project}} for {{audience}}."></textarea>
+          <p class="help">Add a variable like <code>{{project}}</code> to fill in each time. Save instructions only. Leave out passwords, account details and keys.</p>
+          <label for="workflow-stages">Stage limit</label>
+          <input id="workflow-stages" type="number" min="1" max="200" value="20" required />
+          <label class="check-label"><input id="workflow-research" type="checkbox" checked /> Allow research specialists in new tabs</label>
+          <p id="workflow-storage" class="help"></p>
+          <div class="tools-actions">
+            <button type="submit" class="primary" id="workflow-save">Save workflow</button>
+            <button type="button" id="workflow-cancel">Cancel</button>
+          </div>
+        </form>
+        <section id="workflow-preview" hidden>
+          <div id="workflow-fields" class="tools-form"></div>
+          <h3>Task preview</h3>
+          <p id="workflow-instructions"></p>
+          <p id="workflow-destination" class="help"></p>
+          <div class="tools-actions">
+            <button type="button" id="workflow-run" class="primary">Run now</button>
+            <button type="button" id="workflow-schedule">Schedule…</button>
+            <button type="button" id="workflow-back">Back</button>
+          </div>
+        </section>
+        <p id="workflow-status" class="help" role="status"></p>
+      </section>
+      <section id="data-view" class="tools-view" hidden aria-label="Data tools">
+        <h2>Data</h2>
+        <p class="help">Extract a table or compare open tabs. Preview and export results here.</p>
+        <div id="data-tools">
+          <details id="data-compare">
+            <summary>Compare tabs</summary>
+            <p class="help">Choose 2–6 tabs. Compare titles, headings, prices and excerpts locally, or choose your own columns with AI.</p>
+            <div id="data-tabs" role="group" aria-label="Tabs for comparison"></div>
+            <label class="check-label"><input id="data-use-ai" type="checkbox" /> Custom columns with AI</label>
+            <div id="compare-options" class="tools-form" hidden>
+              <label for="compare-fields">Columns, separated by commas</label>
+              <input id="compare-fields" placeholder="Price, shipping, warranty" maxlength="500" />
+              <p class="data-model help"></p>
+            </div>
+            <button type="button" class="secondary" id="compare-start">Compare locally</button>
+          </details>
+          <details id="data-extract">
+            <summary>Extract with AI</summary>
+            <div class="tools-form">
+              <label for="extract-fields">Columns, separated by commas</label>
+              <input id="extract-fields" placeholder="Name, price, availability" maxlength="500" />
+              <p class="help">Up to 8 columns and 100 items per page. For more rows, open the next page, then add it using the same columns.</p>
+              <p class="data-model help"></p>
+            </div>
+            <div class="tools-actions">
+              <button type="button" class="secondary" id="extract-start">Extract with AI</button>
+              <button type="button" class="secondary" id="extract-append" hidden>Add page with AI</button>
+            </div>
+          </details>
+          <p id="data-status" class="help" role="status"></p>
+        </div>
+        <div id="data-replace" hidden>
+          <p>Replace your current table? Download it first to keep a copy.</p>
+          <div class="tools-actions">
+              <button id="data-append-results" type="button" hidden>Add rows</button>
+            <button id="data-replace-confirm" type="button">Replace preview</button>
+            <button id="data-replace-cancel" type="button">Keep current table</button>
+          </div>
+        </div>
+        <section id="data-sheet" aria-label="Extract a table">
+          <h3 id="sheet-heading" tabindex="-1">Extract a table</h3>
+          <div id="sheet-panel"></div>
+        </section>
+        <section class="data-pages">
+          <h3>Collect across pages</h3>
+          <p class="help">Have the agent follow pagination on this site and return a table. Review the fields and page limit before starting.</p>
+          <button type="button" id="data-workflow" class="secondary">Use multi-page workflow</button>
         </section>
       </section>
       <section id="tasks-view" class="tasks-view" hidden aria-label="Tasks for selected tab">
@@ -283,7 +377,13 @@
         </div>
         <p class="help">System follows your device’s light or dark appearance.</p>
         <p id="appearance-status" class="help" role="status">Saves automatically across all tabs and conversations.</p>
+        <label class="check-label"><input id="action-highlights" type="checkbox" checked /> Highlight actions on web pages</label>
+        <p id="highlights-status" class="help" role="status">Show what TabPilot reads, clicks and fills. Applies immediately across tabs.</p>
       </section>
+      <details id="usage-section" class="settings-section advanced-settings">
+        <summary>Usage and costs</summary>
+        <div id="usage-panel"></div>
+      </details>
       <section class="settings-section">
         <h3>Keep TabPilot beside the page</h3>
         <button id="open-side-panel" class="secondary full-width" type="button">
@@ -482,6 +582,10 @@
     <script src="tab-access.js"></script>
     <script src="attention-tone.js"></script>
     <script src="task-view.js"></script>
+    <script src="workflows.js"></script>
+    <script src="usage-panel.js"></script>
+    <script src="spreadsheet.js"></script>
+    <script src="data-tools.js"></script>
     <script src="vendor/marked.js"></script>
     <script src="vendor/purify.js"></script>
     <script src="markdown.js"></script>

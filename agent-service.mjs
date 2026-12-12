@@ -25,7 +25,7 @@ const startSchema = z.object({ prompt: z.string().trim().min(1).max(12000),
 
 export class AgentService {
     constructor({ env = globalThis.process?.env ?? {}, settings, saveSettings = async () => {}, run = runBrowserAgent, configure = createConfiguredModel, traceStore,
-        sessionId, manageTraceStore = true, runnerOptions = {}, onCheckpoint = async () => {}, allowUnconfiguredSettings = false, executionMode = "bridge", taskBudget } = {}) {
+        sessionId, manageTraceStore = true, runnerOptions = {}, onCheckpoint = async () => {}, allowUnconfiguredSettings = false, executionMode = "bridge", taskBudget, usageMeter } = {}) {
         this.env = { ...env };
         this.executionMode = executionMode;
         this.allowUnconfiguredSettings = allowUnconfiguredSettings;
@@ -40,6 +40,7 @@ export class AgentService {
         this.sessionId = sessionId ?? randomUUID();
         this.runnerOptions = runnerOptions;
         this.taskBudget = taskBudget;
+        this.usageMeter = usageMeter;
         this.onCheckpoint = onCheckpoint;
         this.traceStore = traceStore;
         this.historyListeners = new Set();
@@ -225,7 +226,7 @@ export class AgentService {
             const options = typeof this.runnerOptions === "function" ? this.runnerOptions(this) : this.runnerOptions;
             const result = await this.runAgent(input.prompt, {
                 ...options,
-                model: configured.model, modelSettings: configured.modelSettings, targetTabId: input.tabId, mode: input.mode,
+                model: this.usageMeter?.wrap(configured.model) ?? configured.model, modelSettings: configured.modelSettings, targetTabId: input.tabId, mode: input.mode,
                 maxTurns: taskBudget ? Math.min(this.settings.maxTurns, taskBudget.turns) : this.settings.maxTurns,
                 consumeModelTurn: () => taskBudget?.consumeTurn(), signal: this.controller.signal, history: this.history,
                 traceContext,

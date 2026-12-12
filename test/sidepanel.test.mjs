@@ -8,6 +8,9 @@ import { JSDOM } from "jsdom";
 const html = await readFile(new URL("../sidepanel.html", import.meta.url), "utf8");
 const source = (await readFile(new URL("../tab-access.js", import.meta.url), "utf8")) + "\n" + await readFile(new URL("../sidepanel.js", import.meta.url), "utf8");
 const tasksSource = await readFile(new URL("../task-view.js", import.meta.url), "utf8");
+const workflowsSource = await readFile(new URL("../workflows.js", import.meta.url), "utf8");
+const panelTools = (await Promise.all(["usage-panel.js", "spreadsheet.js", "data-tools.js"]
+    .map(file => readFile(new URL("../" + file, import.meta.url), "utf8")))).join("\n");
 const markdownSource = (await Promise.all(["vendor/marked.js", "vendor/purify.js", "markdown.js"].map(path => readFile(new URL(`../${path}`, import.meta.url), "utf8")))).join("\n");
 const flush = () => new Promise(resolve => setImmediate(resolve));
 test("Agent shows live blockers and History holds tasks ready for review", async () => {
@@ -151,14 +154,16 @@ async function panel({ initialActiveTab = 12, incognito = false, extraTabs = [],
     let runtimeListener;
     const runtime = { executionMode, configuredFields: [...configuredFields], rememberCredentials, savedValues, compatibleBaseUrl };
     const activationListeners = [];
-    const stored = {}, calls = [], queries = [];
+    const stored = {}, calls = [], queries = [], local = {};
     const agent = { revision: 1, status: "idle", runId: "run-1", events: [], historyAvailable: true, historyRevision: 0, settings: { provider: "meta", model: "fixture", maxTurns: 30, timeoutMs: 300000 }, providers: [{ id: "meta", configured: true }] };
     const event = { addListener() {} };
     const chrome = {
         permissions: { request: async options => { calls.push({ permissionRequest: options }); return true; } },
         tabs: { query: async query => { queries.push(query); const available = [{ id: 12, windowId: 7, incognito, active: true, title: "Test <b>tab</b>", url: "https://example.com/" }, { id: 34, windowId: 8, title: "Other tab", url: "https://other.example/" }, ...extraTabs]; return query.active ? available.filter(tab => tab.id === initialActiveTab && (!query.windowId || tab.windowId === query.windowId)) : available; }, create: async args => calls.push({ createdTab: args }), onActivated: { addListener(fn) { activationListeners.push(fn); } }, onUpdated: event, onRemoved: event },
         windows: { getCurrent: async () => ({ id: 7, incognito }), get: async id => ({ id, incognito }) },
-        storage: { session: { get: async () => stored }, onChanged: event },
+        storage: { session: { get: async () => stored }, local: {
+            get: async key => ({ [key]: local[key] }), set: async items => Object.assign(local, items)
+        }, onChanged: event },
         runtime: { getURL: path => `chrome-extension://test/${path}`, onMessage: { addListener(fn) { runtimeListener = fn; } }, sendMessage: async message => {
             calls.push(message);
             if (message.type === "tabpilot:ui-state") return { connected: runtime.executionMode === "extension" || executionMode === "bridge", executionMode: runtime.executionMode, runtime, agent: runtime.executionMode === "extension" || executionMode === "bridge" ? agent : null };
@@ -181,11 +186,206 @@ async function panel({ initialActiveTab = 12, incognito = false, extraTabs = [],
             return { ok: true };
         } }
     };
-    vm.runInNewContext((formatted ? markdownSource : "") + "\n" + tasksSource + "\n" + source, { chrome, document, window, URL, URLSearchParams, location: { search }, setInterval: () => 1, clearInterval, Date });
+    vm.runInNewContext([formatted ? markdownSource : "", tasksSource, workflowsSource, panelTools, source].join("\n"), { chrome, document, window, URL, URLSearchParams, crypto: globalThis.crypto, location: { search }, setInterval: () => 1, clearInterval, Date });
     await flush();
     const dispatch = async (id, type = "click") => { document.getElementById(id).dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true })); await flush(); };
-    return { document, calls, queries, dispatch, agent, chrome, activate: info => activationListeners.forEach(listener => listener(info)), receive: state => runtimeListener({ type: "tabpilot:agent-event", state }) };
+    return { document, calls, queries, dispatch, agent, chrome, local, activate: info => activationListeners.forEach(listener => listener(info)), receive: state => runtimeListener({ type: "tabpilot:agent-event", state }) };
 }
+
+test("completed tasks become reusable workflows with local templates and fresh variable values", async () => {
+    const ui = await panel({ formatted: true }), $ = id => ui.document.getElementById(id);
+    const job = { id: "done", tabId: 12, status: "completed", prompt: "Collect the prices", maxStages: 4, allowResearch: false, summary: "Private result" };
+    ui.receive({ ...ui.agent, jobs: [job], taskId: job.id, revision: 2 });
+    assert.equal($("save-workflow").hidden, false);
+    await ui.dispatch("save-workflow");
+    assert.equal($("workflow-prompt").value, job.prompt);
+    assert.equal($("workflow-research").checked, false);
+    $("workflow-name").value = "Products <img>";
+    $("workflow-prompt").value = "Read {{product";
+    await ui.dispatch("workflow-editor", "submit");
+    assert.match($("workflow-status").textContent, /variable/);
+    $("workflow-prompt").value = "Find {{ product }} and report {{product}} prices";
+    await ui.dispatch("workflow-editor", "submit");
+    assert.equal($("workflow-saved").querySelector("img"), null);
+    assert.equal(ui.local["tabPilotWorkflows.extension"].length, 1);
+    assert.doesNotMatch(JSON.stringify(ui.local), /Private result/);
+    $("workflow-saved").querySelector("button").click();
+    assert.equal($("workflow-fields").querySelectorAll("input").length, 1);
+    assert.equal($("workflow-run").disabled, true);
+    $("workflow-field-0").value = "Desk $& <img>";
+    await ui.dispatch("workflow-field-0", "input");
+    assert.equal($("workflow-instructions").querySelector("img"), null);
+    await ui.dispatch("workflow-run");
+    const req = ui.calls.find(c => c.method === "task-create").payload;
+    assert.equal(req.prompt, "Find Desk $& <img> and report Desk $& <img> prices");
+    assert.equal(req.maxStages, 4);
+    assert.equal(req.allowResearch, false);
+    assert.equal(req.tabId, 12);
+    assert.equal($("tasks-view").hidden, false);
+    assert.doesNotMatch(JSON.stringify(ui.local), /Desk/);
+    await ui.dispatch("workflows-tab");
+    $("workflow-saved").querySelector("button").click();
+    assert.equal($("workflow-field-0").value, "");
+    $("workflow-field-0").value = "Headphones";
+    await ui.dispatch("workflow-field-0", "input");
+    await ui.dispatch("workflow-schedule");
+    assert.equal($("schedule-prompt").value, "Find Headphones and report Headphones prices");
+    assert.equal($("schedule-stages").value, "4");
+    assert.equal($("schedule-research").checked, false);
+    assert.equal(ui.calls.filter(c => c.method === "task-create").length, 1);
+    await ui.dispatch("workflows-tab");
+    $("workflow-saved").querySelectorAll("button")[1].click();
+    $("workflow-name").value = "Edited name";
+    await ui.dispatch("workflow-editor", "submit");
+    assert.equal(ui.local["tabPilotWorkflows.extension"].length, 1);
+    assert.equal(ui.local["tabPilotWorkflows.extension"][0].name, "Edited name");
+    $("workflow-saved").querySelectorAll("button")[2].click();
+    assert.equal(ui.local["tabPilotWorkflows.extension"].length, 1);
+    $("workflow-saved").querySelector("button").click();
+    await flush();
+    assert.equal(ui.local["tabPilotWorkflows.extension"].length, 0);
+});
+
+test("starter workflows respect tab revocation and keep private templates out of persistent storage", async () => {
+    const ui = await panel({ formatted: true, incognito: true }), $ = id => ui.document.getElementById(id);
+    ui.receive({ ...ui.agent, jobs: [], revision: 2 });
+    await ui.dispatch("workflows-tab");
+    $("workflow-templates").querySelectorAll("button")[1].click();
+    await ui.dispatch("workflow-editor", "submit");
+    assert.equal($("workflow-saved").querySelectorAll("article").length, 1);
+    assert.deepEqual(ui.local, {});
+    $("workflow-saved").querySelector("button").click();
+    $("workflow-field-0").value = "developers";
+    await ui.dispatch("workflow-field-0", "input");
+    assert.equal($("workflow-run").disabled, false);
+    await ui.dispatch("access-toggle");
+    assert.equal($("workflow-run").disabled, true);
+    await ui.dispatch("workflow-run");
+    assert.equal(ui.calls.some(c => c.method === "task-create"), false);
+});
+
+test("saved fixed workflows launch as standalone tasks and cannot overwrite a concurrently edited workflow", async () => {
+    const ui = await panel({ formatted:true }), $ = id => ui.document.getElementById(id);
+    ui.receive({...ui.agent, jobs:[], revision:2});
+    await ui.dispatch("workflows-tab");
+    await ui.dispatch("workflow-new");
+    $("workflow-name").value = "Project brief";
+    $("workflow-prompt").value = "Summarize the project.";
+    await ui.dispatch("workflow-editor","submit");
+    $("workflow-saved").querySelector(".workflow-quick").click();
+    await flush();
+    const jobs = ui.calls.filter(call => call.method === "task-create");
+    assert.equal(jobs.length,1);
+    assert.equal(jobs[0].payload.prompt,"Summarize the project.");
+    assert.equal(ui.calls.some(call => call.method==="start" || call.method==="steer"),false);
+    await ui.dispatch("workflows-tab");
+    [...$("workflow-saved").querySelectorAll("button")].find(el=>el.textContent==="Edit").click();
+    const [item] = ui.local["tabPilotWorkflows.extension"];
+    ui.local["tabPilotWorkflows.extension"] = [{...item,version:"updated",name:"Newer title"}];
+    $("workflow-name").value = "Outdated title";
+    await ui.dispatch("workflow-editor","submit");
+    assert.match($("workflow-status").textContent,/another panel/);
+    assert.equal(ui.local["tabPilotWorkflows.extension"][0].name,"Newer title");
+});
+
+test("highlight preference saves independently of provider settings and reports failures", async () => {
+    const ui = await panel({ formatted: true }), $ = id => ui.document.getElementById(id);
+    assert.equal($("action-highlights").checked, true);
+    $("action-highlights").checked = false;
+    await ui.dispatch("action-highlights", "change");
+    assert.equal(ui.local.tabPilotHighlights, false);
+    ui.chrome.storage.local.set = async () => { throw new Error("storage"); };
+    $("action-highlights").checked = true;
+    await ui.dispatch("action-highlights", "change");
+    assert.equal($("action-highlights").checked, false);
+    assert.match($("highlights-status").textContent, /Could not save/);
+});
+
+test("agent tables export as plain cells and Data confirms replacement before dispatching comparisons", async () => {
+    const ui = await panel({ formatted: true }), $ = id => ui.document.getElementById(id);
+    ui.receive({ ...ui.agent, sessionId: crypto.randomUUID(), revision: 3, events: [{id:"reply",kind:"assistant",
+        text:"| Product | Price |\n|---|---|\n| [Desk](https://store.example/) | €300 |"}] });
+    $("messages").querySelector(".open-sheet").click();
+    assert.equal($("data-view").hidden, false);
+    assert.match($("sheet-panel").textContent, /Desk \(https:\/\/store.example\/\)/);
+    assert.equal($("sheet-panel").querySelector("a"), null);
+    const requests = [];
+    const send = ui.chrome.runtime.sendMessage;
+    ui.chrome.runtime.sendMessage = async message => {
+        if (message.type !== "tabpilot:read-pages") return send(message);
+        requests.push(message);
+        return {ok:true,sheet:{name:"Tab comparison",headers:["#","Title","Price"],rows:[["1","Shop A","€250"],["2","Shop B","€230"]]}};
+    };
+    $("data-tabs").querySelector("input:not(:checked)").click();
+    await ui.dispatch("compare-start");
+    assert.equal($("data-replace").hidden, false);
+    await ui.dispatch("data-replace-cancel");
+    assert.equal(requests.length, 0);
+    await ui.dispatch("compare-start");
+    await ui.dispatch("data-replace-confirm");
+    assert.equal(requests[0].kind, "comparison");
+    assert.equal(requests[0].analysis, undefined);
+    assert.equal(requests[0].pages.length, 2);
+    assert.match($("sheet-panel").textContent, /Shop A/);
+    assert.equal($("sheet-panel").querySelectorAll('th[scope="row"]').length,2);
+    $("data-use-ai").click();
+    $("compare-fields").value = "Price, Price";
+    await ui.dispatch("compare-start");
+    assert.match($("data-status").textContent, /distinct/);
+    $("compare-fields").value = "Price";
+    await ui.dispatch("compare-start");
+    await ui.dispatch("data-replace-confirm");
+    assert.equal(requests[1].analysis.fields[0], "Price");
+    assert.equal(requests[1].analysis.provider, "meta");
+    assert.equal(requests[1].analysis.executionMode, "extension");
+});
+
+test("AI page extraction appends only matching columns and clears panel data on a mode switch", async () => {
+    const ui = await panel({ formatted:true }), $ = id => ui.document.getElementById(id);
+    const send = ui.chrome.runtime.sendMessage;
+    const requests = [];
+    ui.chrome.runtime.sendMessage = async message => {
+        if (message.type !== "tabpilot:read-pages") return send(message);
+        requests.push(message);
+        return {ok:true,sheet:{name:"Extracted", headers:["Item"], rows:[["<img>"],["Item "+requests.length]]}};
+    };
+    await ui.dispatch("data-tab");
+    $("extract-fields").value = "Item";
+    await ui.dispatch("extract-start");
+    assert.equal($("extract-append").hidden,false);
+    assert.equal(requests[0].pages[0].tabId,12);
+    assert.equal($("sheet-panel").querySelector("img"),null);
+    $("extract-fields").value = "Another column";
+    await ui.dispatch("extract-append");
+    assert.equal(requests.length,1);
+    $("extract-fields").value = "Item";
+    await ui.dispatch("extract-append");
+    assert.match($("sheet-panel").textContent,/3 rows.*1 duplicate hidden/);
+    ui.receive({...ui.agent,revision:4,executionMode:"bridge"});
+    assert.equal($("extract-append").hidden,true);
+    assert.equal($("extract-fields").value,"");
+    assert.equal($("sheet-panel").querySelector("td"),null);
+});
+
+test("multi-page collection transfers column choices to a reviewable workflow and result tables merge by heading", async () => {
+    const ui = await panel({ formatted:true }), $ = id => ui.document.getElementById(id);
+    await ui.dispatch("data-tab");
+    $("extract-fields").value = "Product, price";
+    await ui.dispatch("data-workflow");
+    assert.equal($("workflows-view").hidden, false);
+    assert.match($("workflow-instructions").textContent, /Product, price.*3 pages/);
+    assert.match($("workflow-destination").textContent, /Specialists off/);
+    assert.equal(ui.calls.some(c => c.method === "task-create" || c.type === "tabpilot:read-pages"), false);
+    ui.receive({ ...ui.agent, revision: 3, events: [{id:"reply",kind:"assistant",
+        text:"| Product | Price |\n|---|---|\n| Desk | €100 |\n\n| Price | Product |\n|---|---|\n| €80 | Chair |"}] });
+    await ui.dispatch("agent-tab");
+    $("messages").querySelector(".open-sheet").click();
+    await ui.dispatch("agent-tab");
+    $("messages").querySelectorAll(".open-sheet")[1].click();
+    assert.equal($("data-append-results").hidden, false);
+    await ui.dispatch("data-append-results");
+    assert.deepEqual([...$("sheet-panel").querySelectorAll("td")].map(cell => cell.textContent), ["Desk","€100","Chair","€80"]);
+});
 
 test("unified agent supports revocation, submits tasks and renders untrusted text safely", async () => {
     const ui = await panel();

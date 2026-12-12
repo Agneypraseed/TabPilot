@@ -154,6 +154,72 @@ test("unavailable pointer rendering does not prevent normal input", async () => 
     await browser.setAccess(12, false);
 });
 
+test("highlights honor the local setting, include only action and target, and leave post-action reads quiet", async () => {
+    const { browser, chrome, calls } = controllerFixture();
+    const local = { tabPilotHighlights: false };
+    chrome.storage.local = { get: async key => ({ [key]: local[key] }) };
+    const visualCalls = () => calls.filter(c => c.params?.expression?.includes(')("pointer",'));
+    const snapshotCalls = () => calls.filter(c => c.params?.expression?.includes(')("snapshot",'));
+    const ref = "snapshot-1:e1";
+    await browser.snapshot(12);
+    await browser.action(12, "click", { ref });
+    assert.equal(visualCalls().length, 0);
+    assert.ok(snapshotCalls().every(c => c.params.expression.includes('"highlight":false')));
+    assert.ok(calls.some(c => c.params?.type === "mousePressed"));
+    local.tabPilotHighlights = true;
+    await browser.snapshot(12);
+    assert.match(snapshotCalls().at(-1).params.expression, /"highlight":true/);
+    await browser.action(12, "fill", { ref, text: "123" });
+    await browser.action(12, "select", { ref, values: ["private value"] });
+    await browser.action(12, "press", { ref, key: "Control+a" });
+    await browser.action(12, "scroll", { ref, deltaY: 10 });
+    const hints = visualCalls().map(c => JSON.parse(c.params.expression.split(')("pointer",')[1].slice(0, -1)));
+    assert.deepEqual(hints.map(hint => hint.action), ["fill", "fill", "select", "press", "scroll"]);
+    assert.ok(hints.every(hint => hint.ref === ref));
+    assert.doesNotMatch(JSON.stringify(hints), /private value|Control\+a|123/);
+    assert.match(snapshotCalls().at(-1).params.expression, /"highlight":false/);
+});
+
+test("readPage uses trusted isolated code and guards the URL and access across a read", async () => {
+    const { browser, chrome, stored, calls } = controllerFixture();
+    const url = "https://example.com/";
+    const location = { href: url };
+    let after;
+    const context = vm.createContext({ location, document: { title: "Test" }, cues: [] });
+    browser.pageFunction = (operation, args) => { globalThis.cues.push({ operation, args }); };
+    const send = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = async (target, method, params) => {
+        if (method !== "Runtime.evaluate") return send(target, method, params);
+        assert.equal(params.contextId, 1);
+        const value = await vm.runInContext(params.expression, context);
+        after?.();
+        return { result: { value } };
+    };
+    const reader = async () => document.title;
+    browser.snapshots.set(12, "existing");
+    browser.screenshots.set(12, { screenshotId: "image" });
+    const read = browser.readPage(12, reader, url);
+    await assert.rejects(browser.snapshot(12), /TAB_BUSY/);
+    assert.equal(await read, "Test");
+    assert.equal(browser.snapshots.get(12), "existing");
+    assert.equal(browser.screenshots.get(12).screenshotId, "image");
+    assert.deepEqual(context.cues.map(c => c.args.action), ["read"]);
+    assert.equal(calls.find(c => c.method === "Page.createIsolatedWorld").params.worldName, "TabPilot isolated controls");
+    chrome.storage.local = { get: async () => ({ tabPilotHighlights: false }) };
+    await browser.readPage(12, reader, url);
+    assert.equal(context.cues.length, 1);
+    await assert.rejects(browser.readPage(12, "not a function", url), /reader/);
+    await assert.rejects(browser.readPage(12, reader, url + "other"), /tab changed/);
+    location.href = url + "new";
+    await assert.rejects(browser.readPage(12, () => { throw new Error("Must not run"); }, url), /tab changed/);
+    location.href = url;
+    await assert.rejects(browser.readPage(12, () => { location.href += "#changed"; return "private"; }, url), /tab changed/);
+    location.href = url;
+    after = () => { stored["tab:12"] = false; };
+    await assert.rejects(browser.readPage(12, reader, url), /Access disabled/);
+    await assert.rejects(browser.readPage(12, reader, url), /Access disabled/);
+});
+
 test("paced typing preserves Unicode and stops instead of typing into a different focused field", async () => {
     const { browser, chrome, calls } = controllerFixture();
     await browser.setAccess(12, true);

@@ -87,6 +87,8 @@ export async function runBrowserAgent(prompt, {
                 "Before purchases, payments, sending messages, destructive changes, or sensitive account changes, stop and ask unless the user explicitly authorized that specific final action. " +
                 "Do not bypass CAPTCHAs, authentication, browser warnings, or restricted pages. Ask the user to handle them. " +
                 "Verify the requested outcome in tool results before reporting success. Report failures, incomplete work, and truncation honestly. " +
+                "For spreadsheet or table extraction, inspect the requested pages, remove duplicate records, and return a Markdown table with a header row and plain cell values so the user can preview and export it from TabPilot. Never claim that a file has been saved by rendering a table. " +
+                (requestHuman ? "When the user wants a spreadsheet download, direct them to Preview and export below the table and then Excel, CSV or JSON. Use identical column headings if the results span several tables. " : "") +
                 "Give a concise final answer describing the observed result.",
             mcpServers: [observed],
             tools: [...(requestHuman ? [humanHelpTool(requestHuman)] : []), ...extraTools],

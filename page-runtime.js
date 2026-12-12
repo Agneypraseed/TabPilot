@@ -2,44 +2,10 @@
 function tabPilotPage(operation = "snapshot", args = {}) {
     const decorationsKey = "__tabPilotDecorationsV1";
     const decorations = globalThis[decorationsKey] ??= new WeakSet();
-    if (operation === "pointer") {
-        const key = "__tabPilotPointerV2";
-        let pointer = globalThis[key];
-        if (args.visible === false) {
-            if (pointer) { clearTimeout(pointer.timer); pointer.host.remove(); }
-            return { visible: false };
-        }
-        if (![args.x, args.y].every(Number.isFinite)) throw new Error("Invalid pointer coordinates.");
-        const reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-        if (!pointer?.host.isConnected) {
-            const from = pointer?.x !== undefined ? { x: pointer.x - 3, y: pointer.y - 2 } : { x: args.x - 25, y: args.y - 15 };
-            const host = document.createElement("tabpilot-pointer");
-            decorations.add(host);
-            host.setAttribute("aria-hidden", "true");
-            host.style.cssText = "all:initial!important;position:fixed!important;left:0!important;top:0!important;width:0!important;height:0!important;pointer-events:none!important;z-index:2147483647!important";
-            const shadow = host.attachShadow({ mode: "closed" });
-            shadow.innerHTML = `<style>
-                .cursor{position:fixed;left:0;top:0;width:28px;height:32px;pointer-events:none;will-change:transform;transition:transform 240ms cubic-bezier(.2,.8,.2,1);filter:drop-shadow(0 1px 2px #0003)}
-                svg{display:block;width:28px;height:32px;overflow:visible}
-                .ripple{position:absolute;left:-11px;top:-12px;width:24px;height:24px;border:2px solid #5575ef;border-radius:50%;box-sizing:border-box;opacity:0;pointer-events:none}
-                @media(prefers-reduced-motion:reduce){.cursor{transition:none}}
-            </style><div class="cursor"><span class="ripple"></span><svg viewBox="0 0 28 32" aria-hidden="true"><path d="M3 2V24L9 18L13 27L17 25L13 16H22Z" fill="#202735" stroke="white" stroke-width="1.7" stroke-linejoin="round"/></svg></div>`;
-            const mark = node => { decorations.add(node); for (const child of node.childNodes) mark(child); };
-            mark(shadow);
-            pointer = { host, cursor: shadow.querySelector(".cursor"), ripple: shadow.querySelector(".ripple") };
-            globalThis[key] = pointer;
-            pointer.cursor.style.transform = `translate3d(${from.x}px,${from.y}px,0)`;
-            document.documentElement.append(host);
-            pointer.cursor.getBoundingClientRect();
-        }
-        clearTimeout(pointer.timer);
-        pointer.cursor.style.transform = `translate3d(${args.x - 3}px,${args.y - 2}px,0)`;
-        pointer.x = args.x; pointer.y = args.y;
-        if (args.pressed) pointer.ripple.animate?.([
-            { opacity: 0.65, transform: "scale(.65)" }, { opacity: 0, transform: "scale(1.8)" }
-        ], { duration: reduced ? 100 : 360, easing: "ease-out" });
-        pointer.timer = setTimeout(() => pointer.host.remove(), 1200);
-        return { visible: true, reducedMotion: reduced };
+    const pointerKey = "__tabPilotPointerV3";
+    if (args.visible === false && (operation === "pointer" || operation === "fingerprint")) {
+        globalThis[pointerKey]?.hide();
+        if (operation === "pointer") return { visible: false };
     }
     if (operation === "fingerprint") {
         const key = "__tabPilotVisualV2";
@@ -86,6 +52,108 @@ function tabPilotPage(operation = "snapshot", args = {}) {
         }
         return { x, y, width: r.width, height: r.height };
     };
+    // Keep all feedback in one non-interactive, closed shadow tree outside
+    // the page body. Labels are fixed strings, never field contents or keys.
+    const showVisual = ({ action = "hover", x, y, ref, pressed }) => {
+        const labels = { read: "Reading page", click: "Clicking", fill: "Filling field",
+            select: "Choosing option", hover: "Hovering", drag: "Dragging", press: "Pressing key", scroll: "Scrolling" };
+        const withCursor = x !== undefined || y !== undefined;
+        if (withCursor && ![x, y].every(Number.isFinite)) throw new Error("Invalid pointer coordinates.");
+        const reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        let pointer = globalThis[pointerKey];
+        if (!pointer || pointer.host.ownerDocument !== document) {
+            const host = document.createElement(window.customElements?.get("tabpilot-pointer") ? "div" : "tabpilot-pointer");
+            decorations.add(host);
+            host.setAttribute("aria-hidden", "true");
+            host.setAttribute("inert", "");
+            host.style.cssText = "all:initial!important;display:block!important;position:fixed!important;inset:0!important;contain:strict!important;pointer-events:none!important;user-select:none!important;z-index:2147483647!important";
+            const shadow = host.attachShadow({ mode: "closed" });
+            shadow.innerHTML = `<style>
+                *{box-sizing:border-box;pointer-events:none}
+                [hidden]{display:none!important}
+                .target{position:absolute;border:2px solid #536ff0;border-radius:8px;box-shadow:0 0 0 1px #fff,0 0 0 5px #536ff02b}
+                .target.read{inset:2px;border-radius:6px;border-color:#536ff0b3;box-shadow:inset 0 0 12px #536ff026}
+                .badge{position:absolute;display:flex;align-items:center;gap:7px;max-width:calc(100% - 16px);padding:6px 10px 6px 8px;white-space:nowrap;overflow:hidden;
+                    font:500 12px/16px system-ui,sans-serif;background:#191e31;color:#f5f7ff;border:1px solid #ffffff42;border-radius:9px;box-shadow:0 2px 8px #131c432b,0 6px 20px #131c4321}
+                .badge svg{width:17px;height:17px;color:#a8b8ff;flex:none}
+                .cursor{position:absolute;left:0;top:0;width:28px;height:32px;will-change:transform;transition:transform 240ms cubic-bezier(.2,.8,.2,1);filter:drop-shadow(0 1px 2px #0003)}
+                .cursor svg{display:block;width:28px;height:32px;overflow:visible}
+                .ripple{position:absolute;left:-11px;top:-12px;width:24px;height:24px;border:2px solid #536ff0;border-radius:50%;opacity:0}
+                @media(prefers-reduced-motion:reduce){.cursor{transition:none}}
+            </style>
+            <div class="target"></div>
+            <div class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M6 5h14a2 2 0 0 1 2 2l-1.6 12a2 2 0 0 1-2 1.7H4a2 2 0 0 1-2-2.3L3.5 7A2.5 2.5 0 0 1 6 5Z"/><path d="M8 10h.1m4.4 0h.1m4.4 0h.1"/>
+            </svg><span>Working</span></div>
+            <div class="cursor" hidden><span class="ripple"></span><svg viewBox="0 0 28 32"><path d="M3 2V24L9 18L13 27L17 25L13 16H22Z" fill="#202735" stroke="white" stroke-width="1.7" stroke-linejoin="round"/></svg></div>`;
+            const mark = node => { decorations.add(node); for (const child of node.childNodes) mark(child); };
+            mark(shadow);
+            const hide = () => {
+                clearTimeout(pointer.timer);
+                host.remove();
+                window.removeEventListener("scroll", hide, true);
+                window.removeEventListener("resize", hide);
+                window.removeEventListener("pagehide", hide);
+            };
+            pointer = globalThis[pointerKey] = {
+                host, hide, cursor: shadow.querySelector(".cursor"), ripple: shadow.querySelector(".ripple"),
+                target: shadow.querySelector(".target"), badge: shadow.querySelector(".badge"),
+                renew() { clearTimeout(this.timer); this.timer = setTimeout(hide, 1200); }
+            };
+        }
+        const { host, cursor, target, badge, hide } = pointer;
+        const start = !host.isConnected || cursor.hidden;
+        if (!host.isConnected) document.documentElement.append(host);
+        pointer.renew();
+        window.addEventListener("pagehide", hide);
+        window.addEventListener("resize", hide);
+        if (action === "scroll") window.removeEventListener("scroll", hide, true);
+        else window.addEventListener("scroll", hide, true);
+        pointer.fillRef = action === "fill" ? ref : null;
+        cursor.hidden = !withCursor;
+        if (withCursor) {
+            if (start && !reduced) {
+                cursor.style.transform = `translate3d(${(pointer.x ?? x - 22) - 3}px,${(pointer.y ?? y - 13) - 2}px,0)`;
+                cursor.getBoundingClientRect();
+            }
+            cursor.style.transform = `translate3d(${x - 3}px,${y - 2}px,0)`;
+            pointer.x = x; pointer.y = y;
+            if (pressed && !reduced) pointer.ripple.animate?.([
+                { opacity: 0.65, transform: "scale(.65)" }, { opacity: 0, transform: "scale(1.8)" }
+            ], { duration: 360, easing: "ease-out" });
+        }
+
+        const node = ref ? globalThis[stateKey]?.nodes.get(ref)?.element :
+            action === "press" ? document.activeElement :
+            withCursor && action !== "drag" ? document.elementFromPoint?.(x, y)?.closest("a,button,input,textarea,select,summary,[role=button]") : null;
+        const bounds = node?.isConnected && node !== document.body && node !== document.documentElement ? rectangle(node) : null;
+        const read = action === "read";
+        target.hidden = !read && !bounds;
+        target.classList.toggle("read", read);
+        target.style.cssText = bounds ? `left:${bounds.x - 4}px;top:${bounds.y - 4}px;width:${bounds.width + 8}px;height:${bounds.height + 8}px` : "";
+        badge.querySelector("span").firstChild.nodeValue = Object.hasOwn(labels, action) ? labels[action] : "Working";
+        // Prefer a free side, then the upper right to avoid obscuring form
+        // labels. Use the actual host size to account for visible scrollbars.
+        const size = badge.getBoundingClientRect();
+        const maxX = (host.clientWidth || innerWidth) - size.width - 8;
+        const maxY = (host.clientHeight || innerHeight) - size.height - 8;
+        const anchor = bounds ?? (withCursor && action !== "drag" ? { x, y, width: 24, height: 24 } : null);
+        let left = maxX - 6, top = maxY - 6;
+        if (anchor) {
+            top = anchor.y + (anchor.height - size.height) / 2;
+            if (anchor.x + anchor.width + 12 <= maxX) left = anchor.x + anchor.width + 12;
+            else if (anchor.x - size.width - 12 >= 8) left = anchor.x - size.width - 12;
+            else {
+                left = anchor.x + anchor.width - size.width;
+                top = anchor.y - size.height - 12;
+                if (top < 8) top = anchor.y + anchor.height + 12;
+            }
+        }
+        badge.style.left = `${Math.max(8, Math.min(maxX, left))}px`;
+        badge.style.top = `${Math.max(8, Math.min(maxY, top))}px`;
+        return { visible: true, reducedMotion: reduced };
+    };
+    if (operation === "pointer") return showVisual(args);
     if (operation === "approval-prepare" || operation === "approval-check") {
         const control = "a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=radio],[contenteditable=true]";
         const across = (el, selector) => {
@@ -209,6 +277,7 @@ function tabPilotPage(operation = "snapshot", args = {}) {
         };
         const visit = root => {
             for (const el of root.querySelectorAll("*")) {
+                if (decorations.has(el)) continue;
                 if (el.shadowRoot) { extraText.push(shadowText(el.shadowRoot)); visit(el.shadowRoot); }
                 if (el.tagName === "IFRAME" && visible(el)) {
                     try {
@@ -238,6 +307,9 @@ function tabPilotPage(operation = "snapshot", args = {}) {
         visit(document);
         globalThis[stateKey] = { document, snapshotId, nodes };
         const text = [document.body?.innerText || "", ...extraText].join("\n");
+        if (args.highlight) {
+            try { showVisual({ action: "read" }); } catch { /* Feedback is optional. */ }
+        }
         return { title: document.title, url: location.href, text: text.slice(0, 20000), truncated: text.length > 20000,
             snapshotId, elements, elementsTruncated: total > elements.length, frames,
             viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY, devicePixelRatio } };
@@ -257,6 +329,8 @@ function tabPilotPage(operation = "snapshot", args = {}) {
             focused = !!frame && (frame.ownerDocument.activeElement === frame || frame.getRootNode().activeElement === frame);
             win = win.parent;
         }
+        const visual = globalThis[pointerKey];
+        if (focused && visual?.host.isConnected && visual.fillRef === args.ref) visual.renew();
         return { focused: !!focused };
     }
     if (!entry || !entry.element.isConnected || signature(entry.element) !== entry.signature) {

@@ -108,14 +108,17 @@ class TabPilotBrowser {
         return this.chrome.debugger.sendCommand({ tabId }, method, params);
     }
 
-    async evaluate(tabId, operation, args = {}) {
+    evaluate(tabId, operation, args = {}) {
+        return this.evaluateExpression(tabId, `(${this.pageFunction.toString()})(${JSON.stringify(operation)},${JSON.stringify(args)})`);
+    }
+
+    async evaluateExpression(tabId, expression) {
         const { frameTree } = await this.command(tabId, "Page.getFrameTree");
         const { executionContextId } = await this.command(tabId, "Page.createIsolatedWorld", {
             frameId: frameTree.frame.id, worldName: "TabPilot isolated controls"
         });
         const result = await this.command(tabId, "Runtime.evaluate", {
-            expression: `(${this.pageFunction.toString()})(${JSON.stringify(operation)},${JSON.stringify(args)})`,
-            contextId: executionContextId, returnByValue: true, awaitPromise: true
+            expression, contextId: executionContextId, returnByValue: true, awaitPromise: true
         });
         if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || "Page operation failed.");
         if (result.result?.subtype === "error") throw new Error(result.result.description);
@@ -132,19 +135,45 @@ class TabPilotBrowser {
     }
 
     snapshot(tabId) {
+        return this.serial(tabId, async () => this.observe(tabId, await this.highlightsEnabled()));
+    }
+
+    // Extension-owned readers only. Don't replace the agent's snapshot refs when
+    // a panel compares or extracts data from a tab between browser actions.
+    readPage(tabId, fn, expectedUrl) {
         return this.serial(tabId, async () => {
-            return this.observe(tabId);
+            if (typeof fn !== "function" || typeof expectedUrl !== "string") throw new Error("Missing page reader or URL.");
+            const changed = "The tab changed. Review the current page before reading it again.";
+            if ((await this.permitted(tabId)).url !== expectedUrl) throw new Error(changed);
+            if (this.dialogs.has(tabId)) throw new Error("Dismiss the JavaScript dialog before reading this tab.");
+            const cue = await this.highlightsEnabled()
+                ? `try { (${this.pageFunction.toString()})("pointer", {action:"read"}); } catch {}` : "";
+            // Check the actual isolated document too. A navigation can race
+            // Chrome's tabs.get() between checking access and evaluating.
+            const result = await this.evaluateExpression(tabId, `(async () => {
+                if (location.href !== ${JSON.stringify(expectedUrl)}) return null;
+                const value = await (${fn.toString()})();
+                ${cue}
+                return { url: location.href, value };
+            })()`);
+            if ((await this.permitted(tabId)).url !== expectedUrl || result?.url !== expectedUrl) throw new Error(changed);
+            return result.value;
         });
     }
 
-    async observe(tabId) {
+    async highlightsEnabled() {
+        try { return (await this.chrome.storage.local?.get("tabPilotHighlights"))?.tabPilotHighlights !== false; }
+        catch { return false; }
+    }
+
+    async observe(tabId, highlight = false) {
             if (this.dialogs.has(tabId)) {
                 const tab = await this.permitted(tabId);
                 const { type, message } = this.dialogs.get(tabId);
                 return { title: tab.title || "", url: tab.url, text: "JavaScript dialog open.", truncated: false,
                     elements: [], dialog: { type, message } };
             }
-            const snapshot = await this.evaluate(tabId, "snapshot");
+            const snapshot = await this.evaluate(tabId, "snapshot", { highlight });
             await this.permitted(tabId);
             if (!snapshot) throw new Error("The page did not return a snapshot.");
             this.snapshots.set(tabId, snapshot.snapshotId);
@@ -167,27 +196,28 @@ class TabPilotBrowser {
         return this.command(tabId, "Input.dispatchMouseEvent", { type, x, y, ...extra });
     }
 
-    forgetVisual(tabId) {
-        if (this.visuals.get(tabId)?.timer) clearTimeout(this.visuals.get(tabId).timer);
-        this.visuals.delete(tabId);
+    forgetVisual(tabId) { this.visuals.delete(tabId); }
+
+    animateVisual(tabId) {
+        const visual = this.visuals.get(tabId);
+        return visual && !visual.unsupported && !visual.reducedMotion;
     }
 
     async drawVisual(tabId, x, y, pressed = false) {
-        if (this.visuals.get(tabId)?.unsupported) return;
+        const visual = this.visuals.get(tabId);
+        if (!visual || visual.unsupported) return;
         try {
-            const result = await this.evaluate(tabId, "pointer", { x, y, pressed });
-            this.visuals.set(tabId, { x, y, reducedMotion: result?.reducedMotion });
+            const result = await this.evaluate(tabId, "pointer", { x, y, pressed, action: visual.action, ref: visual.ref });
+            visual.reducedMotion = result?.reducedMotion;
         } catch {
             // Visual feedback must not prevent trusted input.
-            this.forgetVisual(tabId);
-            if (this.attached.has(tabId)) this.visuals.set(tabId, { unsupported: true });
+            visual.unsupported = true;
         }
     }
 
     async moveVisual(tabId, x, y) {
         await this.drawVisual(tabId, x, y);
-        const visual = this.visuals.get(tabId);
-        if (!visual?.unsupported && !visual?.reducedMotion) await new Promise(resolve => setTimeout(resolve, 240));
+        if (this.animateVisual(tabId)) await new Promise(resolve => setTimeout(resolve, 240));
     }
 
     async typeText(tabId, ref, text) {
@@ -212,7 +242,7 @@ class TabPilotBrowser {
                 await this.command(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: count });
             } else {
                 await this.mouse(tabId, "mousePressed", x, y, { button, clickCount: count });
-                if (!this.visuals.get(tabId)?.unsupported) await new Promise(resolve => setTimeout(resolve, 110));
+                if (this.animateVisual(tabId)) await new Promise(resolve => setTimeout(resolve, 110));
             }
             await this.mouse(tabId, "mouseReleased", x, y, { button, clickCount: count });
         }
@@ -280,10 +310,8 @@ class TabPilotBrowser {
             if (this.dialogs.has(tabId)) throw new Error("Dismiss the JavaScript dialog before taking a screenshot.");
             const { cssVisualViewport: viewport } = await this.command(tabId, "Page.getLayoutMetrics");
             const scale = Math.min(1, 1400 / viewport.clientWidth);
-            const before = await this.evaluate(tabId, "fingerprint");
-            if (this.visuals.get(tabId) && !this.visuals.get(tabId).unsupported) {
-                await this.evaluate(tabId, "pointer", { visible: false }).catch(() => {});
-            }
+            // Hide every cue, even if it came from a read or a previous worker.
+            const before = await this.evaluate(tabId, "fingerprint", { visible: false });
             const image = await this.command(tabId, "Page.captureScreenshot", { format: "jpeg", quality: 70, fromSurface: true,
                 captureBeyondViewport: false, clip: { x: viewport.pageX, y: viewport.pageY,
                     width: viewport.clientWidth, height: viewport.clientHeight, scale } });
@@ -406,6 +434,14 @@ class TabPilotBrowser {
             const verify = approval ? this.consumeApproval(tabId, method, params, approval) : undefined;
             if (!verify) this.approvals.delete(tabId);
             if (this.dialogs.has(tabId) && method !== "dialog") throw new Error("A JavaScript dialog is open. Use browser_dialog first.");
+            // The serial queue allows a single visual target per tab. Never send
+            // typed text, key values, or any other action content to the overlay.
+            if (["coordinate", "click", "hover", "fill", "select", "press", "scroll"].includes(method)) {
+                if (await this.highlightsEnabled()) this.visuals.set(tabId, {
+                    action: method === "coordinate" ? params.kind ?? "click" : method, ref: params.ref
+                });
+                else this.forgetVisual(tabId);
+            }
             await verify?.();
             let result = {};
             if (method === "coordinate") {
@@ -481,6 +517,8 @@ class TabPilotBrowser {
                 }
                 if (method === "select") {
                     if (!Array.isArray(params.values) || !params.values.length || params.values.length > 100 || params.values.some(v => typeof v !== "string")) throw new Error("Provide option values.");
+                    await this.drawVisual(tabId);
+                    await verify?.();
                     result = await this.evaluate(tabId, "select", { ref: params.ref, values: params.values });
                 }
             } else if (method === "press") {
@@ -489,6 +527,7 @@ class TabPilotBrowser {
                     const focus = await this.evaluate(tabId, "focus", { ref: params.ref });
                     if (!focus?.focused) throw new Error("Could not focus the target.");
                 }
+                await this.drawVisual(tabId);
                 await verify?.({ keyboardFocused: true });
                 await this.key(tabId, params.key, params.holdMs);
             } else if (method === "scroll") {
@@ -496,6 +535,8 @@ class TabPilotBrowser {
                 if (![deltaX, deltaY].every(v => Number.isFinite(v) && Math.abs(v) <= 10000)) throw new Error("Scroll deltas must be within 10000 pixels.");
                 const { cssVisualViewport: viewport } = await this.command(tabId, "Page.getLayoutMetrics");
                 const target = params.ref ? await this.resolve(tabId, params.ref) : { x: 0, y: 0, width: viewport.clientWidth, height: viewport.clientHeight };
+                await this.drawVisual(tabId);
+                await verify?.();
                 await this.mouse(tabId, "mouseWheel", target.x + target.width / 2, target.y + target.height / 2, { deltaX, deltaY });
             } else throw new Error("Unknown browser action.");
             this.invalidate(tabId);

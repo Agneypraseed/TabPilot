@@ -9,6 +9,11 @@
             { kind: "assistant", text: "## Match results\n\nSample results for a **formatting preview**:\n\n- **Fenerbahçe 3–2 Liverpool** — match summary\n- **Lens 1–9 Como** — match summary\n- **AEK 2–3 Real Madrid** — match summary\n\n### At a glance\n\n| Team | Goals |\n| --- | --- |\n| Liverpool | 2 |\n| Como | 9 |\n\nSource: [Example source](https://example.com/)\n\n> Illustrative data for visual testing only." }];
     }
     const access = {};
+    const local = {};
+    const totals = { inputTokens: 700, outputTokens: 120, calls: 2, completed: 1, finished: 1, durationMs: 4800, usd: 0.00118 };
+    const usage = { today: totals, month: totals, recent: [], dailyUsd: null, monthlyUsd: null,
+        models: [{ ...state.settings, today: totals, month: totals }], rates: [{ ...state.settings, inputUsd: 1, outputUsd: 4 }] };
+    state.jobs = [];
     if (new URLSearchParams(location.search).has("tasks")) {
         state.jobs = [
             { id: "coordinator", tabId: 12, prompt: "Compare delivery options", role: "coordinator", status: "waiting-for-worker", stage: 2, maxStages: 20, createdAt: 3, activity: "Waiting for research findings" },
@@ -24,15 +29,25 @@
     }
     globalThis.chrome = {
         tabs: { query: async () => [{ id: 12, windowId: 1, title: "Google", url: "https://www.google.com/", active: true }, ...(new URLSearchParams(location.search).has("tabs") ? [{ id: 34, windowId: 2, title: "Delivery policy", url: "http://127.0.0.1:4322/delivery" }, { id: 56, windowId: 2, title: "Returns policy", url: "http://127.0.0.1:4322/returns" }] : [])], update: async () => ({}), onActivated: event, onUpdated: event, onRemoved: event },
-        storage: { session: { get: async () => ({ ...access }) }, onChanged: event },
+        storage: { session: { get: async () => ({ ...access }) },
+            local: { get: async key => ({ [key]: local[key] }), set: async items => Object.assign(local, items) }, onChanged: event },
         runtime: { onMessage: { addListener(fn) { listener = fn; } }, sendMessage: async message => {
             if (message.type === "tabpilot:ui-state") return { connected, agent: state };
             if (message.type === "tabpilot:access") { if (message.enabled) delete access[`tab:${message.tabId}`]; else access[`tab:${message.tabId}`] = false; return { ok: true, enabled: message.enabled }; }
             if (message.type === "tabpilot:connect") { connected = true; return { ok: true }; }
             if (message.type === "tabpilot:disconnect") { connected = false; return { ok: true }; }
             if (message.type === "tabpilot:test-alert") return { ok: true, played: false };
+            if (message.type === "tabpilot:read-pages") {
+                const sheet = { name: "Sample products", headers: ["Product", "Price"], rows: [["Desk", "€199"], ["Chair", "€79"]] };
+                if (message.kind === "table") return {ok:true, data:{tables:[sheet]}};
+                if (message.kind === "comparison") return {ok:true, sheet:{name:"Sample comparison",headers:["#","Title","Price"],
+                    rows:message.pages.map((page,i)=>[String(i+1),"Shop " + page.tabId,"€" + (199-i*10)])}};
+                return {ok:true,sheet:{ name:"Sample results", headers:message.analysis.fields, rows:[message.analysis.fields.map(key=>"Sample " + key)] }};
+            }
             if (message.type === "tabpilot:agent") {
                 const { method, payload } = message;
+                if (method === "usage-settings") Object.assign(usage, { rates:[payload], dailyUsd:payload.dailyUsd, monthlyUsd:payload.monthlyUsd });
+                if (method === "usage-report" || method === "usage-settings") return { ok:true, usage };
                 if (method === "select-tab") state.selectedTabId = payload.tabId;
                 if (method === "task-create") state.jobs.push({ ...payload, id: crypto.randomUUID(), createdAt: Date.now(), stage: 0, status: "scheduled" });
                 if (method === "task-cancel") state.jobs.find(job => job.id === payload.taskId).status = "cancelled";

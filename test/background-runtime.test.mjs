@@ -104,6 +104,26 @@ test('switching execution mode cannot send extension test credentials to the dev
  assert.deepEqual(worker.sockets[0].sent.filter(m=>m.method==='model-test').map(m=>m.payload),[bridge]);
 });
 
+test('only the workspace can read page tables and stale usage modes never cross the bridge',async()=>{
+ const worker=setup();
+ const msg={type:'tabpilot:read-pages',kind:'table',pages:[{tabId:12,url:'https://example.com/'}]};
+ assert.equal((await worker.request(msg,offscreenPage)).ok,false);
+ assert.equal((await worker.request(msg,{id:'test',tab:{id:12},url:'https://example.com/'})).ok,false);
+ const revoked=await worker.request({type:'tabpilot:access',tabId:12,enabled:false});
+ assert.equal(revoked.ok,true);
+ const disabled=await worker.request(msg);
+ assert.equal(disabled.ok,false);
+ assert.match(disabled.error,/disabled/);
+ await worker.request({type:'tabpilot:agent',method:'runtime-configure',payload:{executionMode:'bridge'}});
+ await worker.request({type:'tabpilot:connect',token});
+ for(const method of ['usage-settings','analyze-pages']){
+  const result=await worker.request({type:'tabpilot:agent',method,payload:{executionMode:'extension'}});
+  assert.equal(result.ok,false);
+  assert.match(result.error,/mode changed/);
+  assert.equal(worker.sockets[0].sent.some(m=>m.method===method),false);
+ }
+});
+
 test('background rejects webpage and foreign senders before dispatching agent or runtime work',async()=>{
  const worker=setup();
  for(const sender of [{id:'test',url:'https://example.com',tab:{id:12}},{id:'foreign',url:offscreenPage.url}]) {

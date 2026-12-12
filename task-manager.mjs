@@ -6,6 +6,8 @@ import { taskInputSchema, taskResumeSchema } from "./task-schema.mjs";
 import { taskRequestAlert } from "./task-alerts.mjs";
 import { checkpointHistory } from "./task-checkpoint.mjs";
 import { TaskBudget } from "./human-requests.mjs";
+import { UsageLedger } from "./usage-ledger.mjs";
+import { analyzePages } from "./page-analysis.mjs";
 
 const terminal = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const queueStatuses = new Set(["queued", "scheduled", "waiting-for-tab"]);
@@ -34,12 +36,13 @@ function evidenceKey(tool, data) {
 // Model calls remain in AgentService, so waiting schedules spend no API tokens.
 export class TaskManager {
     constructor({ store, browser, serviceOptions = {}, createSession = options => new AgentService(options), now = Date.now,
-        maxConcurrent = 3, autoTick = true, notifications } = {}) {
+        maxConcurrent = 3, autoTick = true, notifications, usageStorage } = {}) {
         this.store = store;
         this.browser = browser;
         this.serviceOptions = serviceOptions;
         this.createSession = createSession;
         this.now = now;
+        this.usage = new UsageLedger({ storage: usageStorage, now });
         this.maxConcurrent = maxConcurrent;
         this.notifications = notifications;
         this.pendingNotifications = new Set();
@@ -295,6 +298,19 @@ export class TaskManager {
         for (const session of this.sessions.values()) session.disconnect();
         this.emit();
     }
+    usageOwner() {
+        if (!this.connection || this.readyConnection !== this.connection) throw new Error("Reconnect TabPilot to access usage.");
+        return this.connection.profileId ?? this.connection.scope;
+    }
+    async withMeteredModel({ provider, model, kind }, configuredModel, operation) {
+        const meter = this.usage.begin(this.usageOwner(), { id: randomUUID(), provider, model, kind });
+        let status = "failed";
+        try {
+            const result = await operation(meter.wrap(configuredModel));
+            status = "completed";
+            return result;
+        } finally { await meter.finish(status); }
+    }
     async command(method, payload = {}) {
         await this.ready;
         const { view: requestedView, ...args } = payload;
@@ -303,6 +319,19 @@ export class TaskManager {
         const state = () => this.snapshot(view);
         if (method === "state") return state();
         if (method === "model-test") return this.preferences.command(method, payload);
+        if (method === "analyze-pages") {
+            if (this.analyzing) throw new Error("A data analysis is already running. Wait for it to finish.");
+            this.usageOwner();
+            this.analyzing = true;
+            try { return { analysis: await analyzePages(this, payload) }; }
+            finally { this.analyzing = false; }
+        }
+        if (method === "usage-report" || method === "usage-settings") {
+            const { executionMode, ...input } = payload;
+            if (executionMode !== this.preferences.executionMode) throw new Error("Execution mode changed. Reopen Usage and costs.");
+            const owner = this.usageOwner();
+            return { usage: method === "usage-settings" ? await this.usage.configure(owner, input) : await this.usage.report(owner) };
+        }
         if (method.startsWith("history-")) return this.history(method, payload);
         if (method === "settings") {
             if (this.active) throw new Error("Stop active tasks before changing model settings.");
@@ -503,8 +532,12 @@ export class TaskManager {
                 completion = input; return "Completion recorded. Give the user a concise final response.";
             } });
         const recoveryProgress = this.previousProgress(record);
+        const { provider, model } = this.preferences.settings;
+        const usageMeter = this.usage.begin(record.profileId ?? record.scope, {
+            id: record.id, provider, model, kind: record.parentTaskId ? "research" : this.isChat(record) ? "chat" : "scheduled"
+        });
         const session = this.createSession({ ...this.serviceOptions, settings: this.preferences.settings,
-            sessionId: this.sessionId, manageTraceStore: false, taskBudget: budget,
+            sessionId: this.sessionId, manageTraceStore: false, taskBudget: budget, usageMeter,
             runnerOptions: service => ({ continueOnLimit: true, requireFreshObservation: Boolean(record.resumedFrom),
                 recoveryProgress: record.stage === 1 ? recoveryProgress : null,
                 recoveryGuidance: record.stage === 1 ? record.recoveryGuidance : undefined,
@@ -542,7 +575,7 @@ export class TaskManager {
         });
         record.status = "running";
         const connection = this.connection;
-        const execution = this.execute(record, session, () => completion, connection, budget, evidence).catch(error => {
+        const execution = this.execute(record, session, () => completion, connection, budget, evidence, usageMeter).catch(error => {
             record.status = "failed"; record.summary = error.message;
             return this.save(record).catch(() => {});
         });
@@ -646,7 +679,7 @@ export class TaskManager {
                 }));
             } })];
     }
-    async execute(record, session, completion, connection, budget, evidence) {
+    async execute(record, session, completion, connection, budget, evidence, usageMeter) {
         let idleStages = 0;
         try {
             while (!record.cancelled && !record.declinedRequest && record.stage < record.maxStages) {
@@ -703,7 +736,11 @@ export class TaskManager {
                 // The verified result and next occurrence intent are already saved.
                 // Retry only the scheduling write, so no browser action is repeated.
             });
-        } finally { this.executing.delete(record.id); this.emit(); }
+        } finally {
+            await usageMeter.finish(record.status);
+            this.executing.delete(record.id);
+            this.emit();
+        }
     }
     async close() {
         clearInterval(this.timer);

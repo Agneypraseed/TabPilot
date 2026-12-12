@@ -1,0 +1,19 @@
+#usage-panel { font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#usage-panel .usage-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+#usage-panel .usage-line > :last-child { flex-shrink: 0; }
+#usage-scope, #usage-panel .usage-row p, #usage-panel .usage-tile span { color: var(--muted); font-size: 11px; }
+#usage-refresh { font-size: 11px; padding: 5px 9px; }
+#usage-panel .usage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#usage-totals { margin-top: 10px; }
+#usage-panel .usage-tile { display: grid; align-content: start; padding: 10px; background: var(--surface-soft); border-radius: var(--radius); }
+#usage-panel .usage-tile strong { font-size: 18px; margin: 2px 0; }
+#usage-panel progress { display: block; width: 100%; margin-top: 5px; height: 7px; accent-color: var(--button-bg); }
+#usage-warning, #usage-panel .usage-row p.usage-alert { color: var(--warning-text); }
+#usage-panel .help:empty { display: none; }
+#usage-panel details { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 12px; }
+#usage-panel details summary { margin: 0; font-size: 13px; }
+#usage-panel .usage-row { margin-top: 12px; }
+#usage-panel .usage-row p { margin: 2px 0; }
+#usage-panel .usage-grid label { margin: 9px 0 0; }
+#usage-panel .usage-grid input { margin-top: 5px; }
+#usage-save, #usage-more { margin-top: 10px; }

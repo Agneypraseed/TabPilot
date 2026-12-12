@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 export const backgroundSource = (await readFile(new URL("../tab-access.js", import.meta.url), "utf8")) + "\n" +
     (await readFile(new URL("../attention-alerts.js", import.meta.url), "utf8")) + "\n" +
     (await readFile(new URL("../page-runtime.js", import.meta.url), "utf8")) + "\n" +
+    (await readFile(new URL("../page-extract.js", import.meta.url), "utf8")) + "\n" +
+    (await readFile(new URL("../page-data.js", import.meta.url), "utf8")) + "\n" +
     (await readFile(new URL("../browser-controller.js", import.meta.url), "utf8")) + "\n" +
     (await readFile(new URL("../downloads-controller.js", import.meta.url), "utf8")) + "\n" +
     (await readFile(new URL("../background.js", import.meta.url), "utf8")).replace(/importScripts\([^\n]+\);/g, "");

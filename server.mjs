@@ -11,6 +11,7 @@ import { TraceHistory } from "./trace-history.mjs";
 import { TaskManager } from "./task-manager.mjs";
 import { runBrowserAgent } from "./agent.mjs";
 import { TaskStore } from "./task-store.mjs";
+import { FileUsageStorage } from "./usage-storage.mjs";
 import { requestBridge } from "./bridge-client.mjs";
 import { taskCommandSchema } from "./task-commands.mjs";
 import { LocalDownloads } from "./local-downloads.mjs";
@@ -220,6 +221,8 @@ export function createBridge({ token, timeoutMs = 20000, agentService, localDown
                     Promise.resolve().then(() => agentService.command(message.method, payload)).then(
                         result => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: "agent-response", id: message.id, ok: true,
                             ...(message.method === "model-test" ? { check: result.check } :
+                                message.method === "analyze-pages" ? { analysis: result.analysis } :
+                                message.method.startsWith("usage-") ? { usage: result.usage } :
                                 message.method.startsWith("history-") ? { history: result.history } : { state: result }) })); },
                         error => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: "agent-response", id: message.id, ok: false, error: error instanceof Error && error.name === "ZodError" ? "Invalid agent settings or task." : String(error.message ?? "Agent command failed.") })); }
                     );
@@ -287,6 +290,7 @@ async function main() {
     const traceStore = new TraceHistory(fileURLToPath(new URL(".tabpilot/history/", import.meta.url)), { env: process.env, secrets: [token] });
     const notifications = new Notifications({ sanitize: value => traceStore.clean(value) });
     const agentService = new TaskManager({ store: new TaskStore(fileURLToPath(new URL(".tabpilot/tasks.json", import.meta.url)), { sanitize: record => traceStore.clean(record) }),
+        usageStorage: new FileUsageStorage(fileURLToPath(new URL(".tabpilot/usage/", import.meta.url))),
         browser: requestBridge, notifications, serviceOptions: { run: runBrowserAgent, settings, traceStore, saveSettings: async next => {
         await writeFile(settingsFile, JSON.stringify(next, null, 2), { mode: 0o600 });
     } } });

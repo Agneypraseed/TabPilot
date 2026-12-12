@@ -470,7 +470,10 @@ h3 {
 }
 .view-tabs {
   display: flex;
-  gap: 22px;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 440px;
+  overflow-x: auto;
   margin: 0 20px 14px;
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
@@ -488,6 +491,65 @@ h3 {
   border-bottom: 2px solid var(--blue);
   font-weight: 650;
 }
+@media (max-width: 345px) {
+  .view-tabs { margin-inline: 12px; gap: 4px; }
+  .view-tabs button { font-size: 11px; }
+}
+.tools-view {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: 8px 20px 24px;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+}
+.tools-view h2 { font-size: 19px; }
+.tools-view h3 { margin: 22px 0 8px; font-size: 14px; }
+.tools-heading, .tools-actions { display: flex; align-items: center; gap: 8px; }
+.tools-heading { justify-content: space-between; }
+.tools-heading button { flex-shrink: 0; }
+.tools-actions { flex-wrap: wrap; margin-top: 12px; }
+.tools-actions button, .tools-heading button { font-size: 12px; padding: 8px 11px; }
+.tools-form { display: grid; gap: 8px; margin-top: 14px; }
+.tools-form > label { font-size: 12px; font-weight: 600; margin-top: 5px; }
+.tools-form > :is(input, select, textarea) {
+  width: 100%; min-width: 0; padding: 9px 10px; font: inherit; background: var(--surface);
+}
+.tools-form textarea { resize: vertical; }
+.tools-form .help { margin: 0; }
+.tools-form .check-label { font-weight: 400; }
+.workflow-row { border-bottom: 1px solid var(--line); padding: 12px 0 14px; }
+.workflow-row strong { font-size: 13px; }
+.workflow-row p { margin: 4px 0 0; }
+.workflow-row .workflow-summary { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+#workflow-instructions {
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-soft);
+  font-size: 13px; padding: 12px; white-space: pre-wrap; line-height: 1.55;
+}
+#workflow-status[data-error="true"] { color: var(--danger-text); }
+#workflow-status:not([data-error="true"]) { color: var(--success-text); }
+#save-workflow { margin-top: 10px; }
+#data-tools details { padding: 14px 0; border-bottom: 1px solid var(--line); }
+#data-tools summary { font-size: 14px; cursor: pointer; font-weight: 600; }
+#data-tabs { margin: 10px 0; max-height: 200px; overflow-y: auto; }
+#data-tabs label {
+  display: flex; align-items: center; gap: 8px; padding: 7px 8px;
+  margin: 2px 0; border-radius: var(--radius); cursor: pointer; font-size: 12px;
+}
+#data-tabs label:has(:checked) { background: var(--selected); }
+#data-tabs label:has(:disabled) { color: var(--muted); cursor: default; }
+#data-tabs label span { min-width: 0; }
+#data-tabs label strong, #data-tabs label small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#data-tabs label small { margin-top: 3px; color: var(--muted); }
+#data-tabs input { flex-shrink: 0; width: 15px; height: 15px; }
+#data-compare .check-label { margin: 10px 0; }
+#compare-start { font-size: 12px; margin-top: 8px; }
+#data-replace { background: var(--surface-soft); border: 1px solid var(--line); border-radius: var(--radius); font-size: 13px; margin-top: 10px; padding: 12px; }
+#data-status[data-error="true"] { color: var(--danger-text); }
+.data-pages { margin-top: 20px; border-top: 1px solid var(--line); }
+#data-workflow { margin-top: 10px; font-size: 12px; }
+.open-sheet { color: var(--accent-text); margin: 8px 0; padding: 6px 10px; font-size: 12px; }
 .history-view {
   flex: 1;
   min-height: 0;

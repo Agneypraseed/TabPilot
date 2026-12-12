@@ -1,6 +1,6 @@
 // Local task controls; all model execution and persistence live in the bridge.
 class TabPilotTaskView {
-    constructor({ document, command, selected, notice, viewAgent, viewTrace, reviewTask, mode }) {
+    constructor({ document, command, selected, notice, viewAgent, viewTrace, reviewTask, saveWorkflow, mode }) {
         this.document = document;
         this.command = command;
         this.selected = selected;
@@ -8,6 +8,7 @@ class TabPilotTaskView {
         this.viewAgent = viewAgent;
         this.viewTrace = viewTrace;
         this.reviewTask = reviewTask;
+        this.saveWorkflow = saveWorkflow;
         this.mode = mode;
         this.$ = id => document.getElementById(id);
         this.$("schedule-form").addEventListener("submit", event => void this.schedule(event));
@@ -64,6 +65,8 @@ class TabPilotTaskView {
         const actions = this.element("div", undefined, "task-actions");
         if (!job.needsRebind && !["queued", "scheduled", "waiting-for-tab"].includes(job.status)) this.action(actions, child ? "View" : "View agent", () => this.viewAgent(job));
         if (job.runId) this.action(actions, "View trace", () => this.viewTrace(job));
+        if (!child && !job.parentTaskId && job.status === "completed" && this.saveWorkflow)
+            this.action(actions, "Save workflow", () => this.saveWorkflow(job));
         if (!child && !job.executing && !job.resumedAs && (job.scheduleNeedsReview ||
             job.needsRebind && !["completed", "cancelled"].includes(job.status) || ["interrupted", "failed", "paused", "waiting-for-tab"].includes(job.status)))
             this.action(actions, job.pendingSchedule ? "Review schedule" : "Review and resume", () => this.reviewTask(job));

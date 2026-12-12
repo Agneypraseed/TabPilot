@@ -35,10 +35,10 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     startWorker();
     const id=crypto.randomUUID();
     const timer=setTimeout(()=>{
-        if(message.method!=='model-test') return stopWorker();
-        // A provider diagnostic must never interrupt a running browser task.
+        if(!['model-test','analyze-pages'].includes(message.method)) return stopWorker();
+        // A provider request must never interrupt a running browser task.
         pendingAgentCommands.delete(id);
-        respond({ok:false,error:'The model test timed out. Try again.'});
+        respond({ok:false,error:message.method==='model-test'?'The model test timed out. Try again.':'Data analysis timed out. Try fewer tabs.'});
     },30000);
     pendingAgentCommands.set(id,{respond,timer});
     agentWorker.postMessage({id,method:message.method,payload:message.payload,context:message.context});

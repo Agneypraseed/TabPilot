@@ -23,6 +23,8 @@ Use desktop Chrome 118 or newer. In `chrome://extensions`, enable **Developer mo
 
 Choose **Settings → Appearance** to switch between white Light, light Green, black Dark, and System. System follows your device’s light or dark appearance. Your choice saves immediately on this device, updates open panels, and stays across tabs, new chats, and browser restarts.
 
+**Highlight actions on web pages** is on by default. A temporary frame marks page reads, and a cursor and outlines show individual targets as TabPilot works. The overlay leaves the page interactive, respects reduced motion and stays out of agent screenshots. Toggle it under **Appearance** at any time.
+
 Web tabs have access by default. Revoke individual tabs under **Settings → Tab access**. Browser-protected pages and the Chrome Web Store are unavailable. CAPTCHA challenges, logins, and native dialogs can require a user handoff.
 
 Keep Chrome running for schedules. Closing the workspace leaves tasks running. After a browser restart, review saved schedules and choose their tabs. Rebinding a future schedule keeps its start time and repeat interval. For a missed start, choose **Run now** or **Skip missed run**. Skipping a recurring task schedules its next interval. If TabPilot could not save a repeat after a verified completion, **Retry scheduling** in Tasks saves the next occurrence while preserving the completed result. Session-only credentials must be entered again after browser exit.
@@ -30,6 +32,31 @@ Keep Chrome running for schedules. Closing the workspace leaves tasks running. A
 The **Agent** chat shows coordinator and specialist progress and keeps the final reply. Each panel follows its selected tab and run. Scheduled jobs start with independent context. Open **History** or use **View trace** in **Tasks** for verification details.
 
 After a restart or lost connection, **Review and resume** in Tasks opens **History → Review before continuing**. Check the last recorded step, choose an enabled tab, and add any updated instructions before continuing. The new run requires a fresh page snapshot before browser actions. In **Settings → Advanced settings**, you can set separate stage and task limits. The task limits cover all stages and specialists, and repeated stages without new browser evidence pause for review.
+
+## Workflows
+
+Open **Workflows** to use a starter template or select **+ New**. You can also choose **Save workflow** on a completed task in **Tasks**. Edit the original instructions, choose a stage limit and decide whether to allow research specialists. Add placeholders such as `Summarize updates on {{project}} for {{audience}}.` Repeated placeholders share one input.
+
+Select **Use** or **Review**, fill the variables and check the task and target tab. **Run now** creates an independent task with the usual approval checks. Saved workflows without variables also offer one-click **Run now** in the library. **Schedule…** opens a draft in Tasks. Choose a start time and repetition, then submit it. Existing schedules keep their original instructions when a template changes or is deleted.
+
+Templates stay in this browser, separately for extension and developer server modes. In an incognito workspace they last only while that panel is open. The workflow library saves the template, stage limit and research preference. Filled values become part of the task and can appear in its History. Keep credentials and private information out of templates.
+
+## Extract and compare data
+
+- **Data → Extract page** reads visible tables and common repeated lists or product cards from the selected tab’s main document. Pick a detected table, select columns and review duplicates. Navigate to the next page yourself and choose **Add current page** to merge rows with matching headings. Local scans are limited to 1,000 rows across up to eight detected tables or lists. Check any truncation warnings.
+- **Data → Compare tabs** reads two to six selected tabs in parallel. **Compare locally** shows titles, sites, headings, price matches and text excerpts side by side. Price matches can include unrelated amounts. Both local options stay in the browser and need no model key.
+- **Custom columns with AI** and **Extract with AI** use the saved model for one request without browser tools. Enter up to eight comma-separated column names, such as `Product, Price, Warranty`. TabPilot sends page titles and visible text excerpts to the selected provider. Excerpts can contain private text and cover up to 16,000 characters per page and 36,000 total. Verify the results against the originals. AI extraction requests up to 100 items per page. Open the next page and use **Add page with AI** to collect more.
+- To have the agent follow pagination, choose **Data → Use multi-page workflow**. Set the fields and page limit, review the instructions and run it. Use **Preview and export** on a table in Agent or History. If a later table has matching headings, choose **Add rows** to merge the results.
+
+Preview data stays in the panel. Download **Excel**, **CSV** or **JSON** before closing it or switching execution mode. Downloads use the chosen columns and duplicate setting, with one row per page for comparisons. The spreadsheet tools never submit a form or change the page to fetch additional rows.
+
+## Usage and costs
+
+Open **Settings → Usage and costs** to see today’s and this month’s token totals, completed task times, success rates, provider and model breakdowns and the latest 100 attempts. Use **Refresh** after running tasks. Counts start when this version is installed and use local calendar dates.
+
+Under **Rates and spending limits**, enter input and output prices in USD per million tokens for each model. Rates apply to previous estimates too. These estimates use reported token counts and exclude discounts, surcharges, model tests and standalone CLI calls. AI data tools count toward usage. Research specialists count separately.
+
+Optional daily and monthly limits apply across models in the current browser profile and execution mode. They block further model requests once estimated spend reaches the limit, or if rates or token counts are missing. Requests already in flight can exceed a limit. Leave both limits blank to disable them. The usage ledger stores counters and task identifiers locally, independently of History. It does not store prompts or page contents.
 
 ## Optional developer server, CLI, and MCP
 

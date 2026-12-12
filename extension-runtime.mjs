@@ -37,7 +37,12 @@ export async function createExtensionRuntime({ rpc, scope, profileId, onState = 
             ...(telegramApproval ? {telegramApproval:true} : {}),
             ...(taskRequest ? {taskRequest:true} : {})});
     };
-    const manager = new TaskManager({autoTick:false,
+    // The Chrome storage fallback is restricted to the extension namespace.
+    const usageStorage = database !== local ? database : {
+        async get(key) { const field = "extension." + key; return { [key]: (await local.get(field))[field] }; },
+        set:items => local.set(Object.fromEntries(Object.entries(items).map(([key,value]) => ["extension." + key,value])))
+    };
+    const manager = new TaskManager({autoTick:false, usageStorage,
         store:new ExtensionTaskStore(database,{...storageLimits,sanitize:record=>trace.clean(record)}),
         browser:(method,tabId,params)=>rpc('browser',{method,tabId,params}),
         notifications,
@@ -105,12 +110,12 @@ export async function createExtensionRuntime({ rpc, scope, profileId, onState = 
             payload={...payload,scope};
         }
         const result=await manager.command(method,payload);
-        return method==='model-test'||method.startsWith('history-')?{ok:true,...result}:{ok:true,state:result.jobs ? runtimeState(result) : snapshot()};
+        return method==='model-test'||method==='analyze-pages'||method.startsWith('history-')||method.startsWith('usage-')?{ok:true,...result}:{ok:true,state:result.jobs ? runtimeState(result) : snapshot()};
     }
     return {manager,snapshot,command(...args){
         const operation=commandQueue.then(()=>command(...args));
-        // Wait for earlier saves, but never block controls or approvals on a provider test.
-        if(args[0]!=='model-test') commandQueue=operation.catch(()=>{});
+        // Wait for earlier saves without blocking task controls on model responses.
+        if(!['model-test','analyze-pages'].includes(args[0])) commandQueue=operation.catch(()=>{});
         return operation;
     },close:async()=>{await manager.close();if(database.kind==='indexeddb')await database.close();}};
 }

@@ -53,8 +53,51 @@
       agent?.status,
     );
   const attentionCards = new Map();
+  const usage = globalThis.TabPilotUsagePanel?.({ command, getContext: () =>
+    ({ executionMode, connected, settings: agent?.settings, sessionId: agent?.sessionId, jobs: agent?.jobs }) });
+  const dataTools = globalThis.TabPilotDataTools?.({
+    request, showData: () => showWorkspaceView("data"),
+    getContext: () => ({ tabs, selected, connected, executionMode, ready: providerReady(),
+      settings: agent?.settings, sessionId: agent?.sessionId })
+  });
+  const workflows = globalThis.TabPilotWorkflows?.({
+    getContext: () => ({ executionMode, selected, incognito: incognitoWindow, connected,
+      ready: Boolean(agent?.jobs && agent.providers?.some(p => p.id === agent.settings?.provider && p.configured)) }),
+    async run(input) {
+      const tab = selected;
+      if (!tab?.enabled || !connected) throw new Error("Select an enabled tab to run this workflow.");
+      await command("task-create", { ...input, tabId: tab.id, tabTitle: tab.title, mode });
+      if (workspaceView === "workflows" && selected?.id === tab.id) showWorkspaceView("tasks");
+      notice("Workflow added to Tasks.", true);
+    },
+    schedule(input) {
+      if ($("schedule-prompt").value.trim() && $("schedule-prompt").value !== input.prompt)
+        throw new Error("Finish or clear the current schedule draft in Tasks first.");
+      $("schedule-prompt").value = input.prompt;
+      $("schedule-stages").value = String(input.maxStages);
+      $("schedule-research").checked = input.allowResearch;
+      $("schedule-at").value = "";
+      $("schedule-repeat").value = "0";
+      showWorkspaceView("tasks");
+      document.querySelector(".schedule-details").open = true;
+      $("schedule-at").focus();
+      notice("Choose a start time and repeat interval, then schedule the task.", true);
+    }
+  });
+  function saveWorkflow(job) {
+    showWorkspaceView("workflows");
+    workflows?.saveTask(job);
+  }
+  function completedTask() {
+    return viewMatches(agent) && agent?.jobs?.find(job =>
+      job.id === agent.taskId && job.tabId === selected?.id && job.status === "completed" && !job.parentTaskId);
+  }
+  $("save-workflow").addEventListener("click", () => {
+    const job = completedTask();
+    if (job) saveWorkflow(job);
+  });
   const taskView = globalThis.TabPilotTaskView ? new globalThis.TabPilotTaskView({ document, command,
-    selected: () => selected, notice, mode: () => mode, viewTrace: openTaskTrace,
+    selected: () => selected, notice, mode: () => mode, viewTrace: openTaskTrace, saveWorkflow,
     reviewTask: job => {
       reviewFocusId = job.id;
       showHistorySection("review");
@@ -219,6 +262,30 @@
   const metaModels = [$("meta-ember"), $("meta-spark")];
   const defaults = { openai: "gpt-6-luna", meta: $("meta-ember").dataset.model };
 
+  const highlights = $("action-highlights");
+  let highlightRevision = 0;
+  const showHighlights = value => {
+    highlights.checked = value !== false;
+    $("highlights-status").textContent = highlights.checked
+      ? "Show what TabPilot reads, clicks and fills. Applies immediately across tabs."
+      : "Page highlights are off across all tabs.";
+  };
+  chrome.storage.local?.get("tabPilotHighlights").then(values => {
+    if (!highlightRevision) showHighlights(values.tabPilotHighlights);
+  }).catch(() => { $("highlights-status").textContent = "Could not read the highlight preference."; });
+  highlights.addEventListener("change", async () => {
+    ++highlightRevision;
+    highlights.disabled = true;
+    const enabled = highlights.checked;
+    try {
+      await chrome.storage.local.set({ tabPilotHighlights: enabled });
+      showHighlights(enabled);
+    } catch {
+      showHighlights(!enabled);
+      $("highlights-status").textContent = "Could not save this preference. Try again.";
+    } finally { highlights.disabled = false; }
+  });
+
   function notice(text, success = false) {
     $("notice").textContent = text;
     $("notice").className = success ? "success" : "";
@@ -250,27 +317,32 @@
   function renderReply(element, text) {
     if (globalThis.TabPilotMarkdown) TabPilotMarkdown.render(element, text);
     else element.textContent = text || "";
+    dataTools?.addExports(element);
   }
   function showSettings(show) {
+    if ($("notice").classList.contains("success")) notice("");
     $("settings-view").hidden = !show;
     $("agent-view").hidden = show;
     $("back").hidden = !show;
     document.body.classList.toggle("settings-open", show);
     if (show) {
       fillSettings();
+      usage?.sync(true);
       void refreshRuntimeSettings().catch(error => notice(error.message));
       $("settings-view").scrollTop = 0;
     }
   }
   function showWorkspaceView(view) {
+    if (view !== workspaceView && $("notice").classList.contains("success")) notice("");
     workspaceView = view;
-    $("history-view").hidden = view !== "history";
-    $("tasks-view").hidden = view !== "tasks";
+    for (const name of ["agent", "tasks", "workflows", "data", "history"]) {
+      if (name !== "agent") $(name + "-view").hidden = view !== name;
+      $(name + "-tab").setAttribute("aria-pressed", String(view === name));
+    }
     for (const id of ["conversation", "composer-area"])
       $(id).hidden = view !== "agent";
-    $("agent-tab").setAttribute("aria-pressed", String(view === "agent"));
-    $("history-tab").setAttribute("aria-pressed", String(view === "history"));
-    $("tasks-tab").setAttribute("aria-pressed", String(view === "tasks"));
+    if (view === "workflows") workflows?.sync(true);
+    if (view === "data") dataTools?.sync(true);
     if (view === "tasks") taskView?.render(agent, connected);
     if (view === "history") {
       if (historyTab !== selected?.id) resetHistory();
@@ -767,6 +839,10 @@
     }
   }
   function renderControls() {
+    usage?.sync();
+    workflows?.sync(workspaceView === "workflows");
+    dataTools?.sync(workspaceView === "data");
+    $("save-workflow").hidden = !workflows || !completedTask();
     $("connection").classList.toggle("connected", connected);
     $("connection-label").textContent = connected
       ? executionMode === "extension" ? "In browser" : "Server connected"
@@ -1491,6 +1567,12 @@
   });
   $("agent-tab").addEventListener("click", () => showWorkspaceView("agent"));
   $("tasks-tab").addEventListener("click", () => showWorkspaceView("tasks"));
+  $("workflows-tab").addEventListener("click", () => showWorkspaceView("workflows"));
+  $("data-tab").addEventListener("click", () => showWorkspaceView("data"));
+  $("data-workflow").addEventListener("click", () => {
+    showWorkspaceView("workflows");
+    workflows?.collectPages($("extract-fields").value.trim());
+  });
   $("history-tab").addEventListener("click", () => {
     if (historyWorker) resetHistory();
     showWorkspaceView("history");
@@ -1591,6 +1673,10 @@
   });
   chrome.tabs.onRemoved.addListener(() => refreshTabs().catch(() => {}));
   chrome.storage.onChanged.addListener((_changes, area) => {
+    if (area === "local" && _changes.tabPilotHighlights) {
+      ++highlightRevision;
+      showHighlights(_changes.tabPilotHighlights.newValue);
+    }
     if (area === "session" || (area === "local" && _changes.tabAccessRevocations)) refreshTabs().catch(() => {});
   });
   // Recover state when reopening the workspace; the selected runtime owns the run.
