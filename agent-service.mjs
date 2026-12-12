@@ -1,7 +1,8 @@
 const randomUUID = () => globalThis.crypto.randomUUID();
 import { z } from "zod";
 import { runBrowserAgent } from "./agent-runner.mjs";
-import { createConfiguredModel, DEFAULT_OPENAI_MODEL, formatAgentError } from "./agent-models.mjs";
+import { createConfiguredModel, DEFAULT_OPENAI_MODEL, formatAgentError, PROVIDER_KEYS as providers } from "./agent-models.mjs";
+import { checkModel } from "./model-check.mjs";
 import { historyDeleteQuery, historyQuery } from "./history-schema.mjs";
 import { HumanRequests, ActiveRunBudget } from "./human-requests.mjs";
 const isAbsolute = value => /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(value);
@@ -11,7 +12,6 @@ const defaultDownloadDirectory = () => {
     return url.protocol === "file:" ? decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:)/, "$1") : "/Downloads";
 };
 
-const providers = { openai: "OPENAI_API_KEY", meta: "META_API_KEY", gemini: "GOOGLE_GENERATIVE_AI_API_KEY", claude: "ANTHROPIC_API_KEY", "openai-compatible": "COMPATIBLE_API_KEY" };
 const settingsSchema = z.object({
     provider: z.enum(Object.keys(providers)), model: z.string().trim().min(1).max(150),
     maxTurns: z.number().int().min(1).max(100), timeoutMs: z.number().int().min(1000).max(900000),
@@ -25,8 +25,9 @@ const startSchema = z.object({ prompt: z.string().trim().min(1).max(12000),
 
 export class AgentService {
     constructor({ env = globalThis.process?.env ?? {}, settings, saveSettings = async () => {}, run = runBrowserAgent, configure = createConfiguredModel, traceStore,
-        sessionId, manageTraceStore = true, runnerOptions = {}, onCheckpoint = async () => {}, allowUnconfiguredSettings = false, taskBudget } = {}) {
+        sessionId, manageTraceStore = true, runnerOptions = {}, onCheckpoint = async () => {}, allowUnconfiguredSettings = false, executionMode = "bridge", taskBudget } = {}) {
         this.env = { ...env };
+        this.executionMode = executionMode;
         this.allowUnconfiguredSettings = allowUnconfiguredSettings;
         this.settings = settingsSchema.parse(settings ?? {
             provider: env.AGENT_PROVIDER || "openai", model: env.AGENT_MODEL || DEFAULT_OPENAI_MODEL,
@@ -119,6 +120,12 @@ export class AgentService {
     }
     async command(method, payload = {}) {
         if (method === "state") return this.snapshot();
+        if (method === "model-test") {
+            if (this.testingModel) throw new Error("A model test is already running. Wait for it to finish.");
+            this.testingModel = true;
+            try { return { check: await checkModel(payload, this) }; }
+            finally { this.testingModel = false; }
+        }
         if (method === "human-response") {
             const request = this.humanRequests.list().find(item => item.id === payload.id);
             const response = this.humanRequests.respond(payload);

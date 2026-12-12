@@ -219,7 +219,8 @@ export function createBridge({ token, timeoutMs = 20000, agentService, localDown
                         ? { ...message.payload, scope: extensionScope } : message.payload;
                     Promise.resolve().then(() => agentService.command(message.method, payload)).then(
                         result => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: "agent-response", id: message.id, ok: true,
-                            ...(message.method.startsWith("history-") ? { history: result.history } : { state: result }) })); },
+                            ...(message.method === "model-test" ? { check: result.check } :
+                                message.method.startsWith("history-") ? { history: result.history } : { state: result }) })); },
                         error => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: "agent-response", id: message.id, ok: false, error: error instanceof Error && error.name === "ZodError" ? "Invalid agent settings or task." : String(error.message ?? "Agent command failed.") })); }
                     );
                     return;

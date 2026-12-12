@@ -6,23 +6,23 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 
 export const DEFAULT_OPENAI_MODEL = "gpt-6-luna";
+export const PROVIDER_KEYS = Object.freeze({
+    openai: "OPENAI_API_KEY",
+    meta: "META_API_KEY",
+    gemini: "GOOGLE_GENERATIVE_AI_API_KEY",
+    claude: "ANTHROPIC_API_KEY",
+    "openai-compatible": "COMPATIBLE_API_KEY"
+});
 
 export async function createConfiguredModel(env = globalThis.process?.env ?? {}, { fetch: fetchImplementation, browser = false } = {}) {
     const provider = env.AGENT_PROVIDER?.trim().toLowerCase() || "openai";
-    const keys = {
-        openai: "OPENAI_API_KEY",
-        meta: "META_API_KEY",
-        gemini: "GOOGLE_GENERATIVE_AI_API_KEY",
-        claude: "ANTHROPIC_API_KEY",
-        "openai-compatible": "COMPATIBLE_API_KEY"
-    };
-    if (!Object.hasOwn(keys, provider)) {
+    if (!Object.hasOwn(PROVIDER_KEYS, provider)) {
         throw new Error("AGENT_PROVIDER must be openai, meta, gemini, claude, or openai-compatible.");
     }
     const modelId = env.AGENT_MODEL?.trim() || (provider === "openai" ? DEFAULT_OPENAI_MODEL : "");
     if (!modelId) throw new Error(`Set AGENT_MODEL for ${provider}; use a tool-capable model ID from that provider.`);
-    const apiKey = env[keys[provider]]?.trim();
-    if (!apiKey) throw new Error(browser ? `Add your ${provider} API key in Settings before starting a task.` : `Set ${keys[provider]} in .env.local for ${provider}.`);
+    const apiKey = env[PROVIDER_KEYS[provider]]?.trim();
+    if (!apiKey) throw new Error(browser ? `Add your ${provider} API key in Settings before starting a task.` : `Set ${PROVIDER_KEYS[provider]} in .env.local for ${provider}.`);
 
     if (provider === "openai" || provider === "meta") {
         // Each native Responses endpoint uses only its matching provider key.

@@ -21,6 +21,8 @@
   let executionMode = "extension";
   let executionModeDirty = false;
   let runtimeSettings = { configuredFields: [] };
+  let modelTestTarget = null;
+  let testingModel = false;
   const credentialEdits = new Set();
   let settingsDirty = false,
     accessBusy = false,
@@ -214,7 +216,8 @@
   };
   const providerKeys = { openai: "OPENAI_API_KEY", meta: "META_API_KEY", gemini: "GOOGLE_GENERATIVE_AI_API_KEY", claude: "ANTHROPIC_API_KEY", "openai-compatible": "COMPATIBLE_API_KEY" };
   const credentialInputs = { "telegram-token": "TELEGRAM_BOT_TOKEN", "telegram-chat": "TABPILOT_TELEGRAM_CHAT_ID", "resend-key": "RESEND_API_KEY", "email-from": "TABPILOT_EMAIL_FROM", "email-to": "TABPILOT_EMAIL_TO" };
-  const defaults = { openai: "gpt-6-luna", meta: "muse-spark-1.3" };
+  const metaModels = [$("meta-ember"), $("meta-spark")];
+  const defaults = { openai: "gpt-6-luna", meta: $("meta-ember").dataset.model };
 
   function notice(text, success = false) {
     $("notice").textContent = text;
@@ -576,15 +579,92 @@
       : "Add a Resend key, sender and recipient. Test senders can only email your Resend account address.";
     providerHelp();
   }
+  function providerConfigured(provider) {
+    return (executionMode === "extension" && runtimeSettings.configuredFields?.includes(providerKeys[provider])) ||
+      Boolean(agent?.providers?.find(p => p.id === provider)?.configured);
+  }
   function providerHelp() {
     const provider = $("provider").value;
-    const configured = (runtimeSettings.configuredFields || []).includes(providerKeys[provider]) || agent?.providers?.find(p => p.id === provider)?.configured;
+    const configured = providerConfigured(provider);
+    renderModelControls();
     $("compatible-endpoint").hidden = provider !== "openai-compatible";
     renderSavedCredential("provider-key", configured);
     $("provider-key").placeholder = configured ? "Key saved · leave blank to keep it" : "Enter your API key";
     $("provider-help").textContent = executionMode === "bridge"
       ? configured ? "This provider’s key is configured on the developer server." : "Add this provider’s key to the server’s .env.local and restart that server."
       : configured ? "API key saved for all tabs and conversations. Use Change to replace it." : "Enter your own provider API key above, then save settings. No local server is needed.";
+  }
+  function modelTestStatus(status, message) {
+    $("model-test-status").dataset.status = status;
+    $("model-test-status").textContent = message;
+  }
+  function resetModelTest() {
+    modelTestTarget = null;
+    modelTestStatus("", "");
+  }
+  function renderModelControls() {
+    const provider = $("provider").value;
+    const model = $("model").value.trim();
+    $("meta-models").hidden = provider !== "meta";
+    for (const button of metaModels)
+      button.setAttribute("aria-pressed", String(button.dataset.model === model));
+    $("test-model").disabled = testingModel || !connected || (executionModeDirty && $("execution-mode").value !== executionMode);
+    const target = modelTestTarget;
+    if (target && (!connected || target.executionMode !== executionMode || target.provider !== provider ||
+        target.model !== model || target.sessionId !== agent?.sessionId ||
+        target.configured !== providerConfigured(provider) ||
+        (executionMode === "extension" && provider === "openai-compatible" && target.savedEndpoint !== runtimeSettings.compatibleBaseUrl)))
+      resetModelTest();
+  }
+  async function requestCompatibleEndpoint(replaceKey) {
+    const address = $("compatible-base-url").value.trim();
+    if (!address) throw new Error("Enter the compatible provider’s HTTPS API base URL.");
+    let endpoint;
+    try { endpoint = new URL(address); } catch {}
+    if (endpoint?.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
+      throw new Error("Use an HTTPS API base URL without credentials, a query, or a fragment. Local HTTP providers need developer server mode.");
+    if (!replaceKey && providerConfigured("openai-compatible")) {
+      let saved;
+      try { saved = new URL(runtimeSettings.compatibleBaseUrl); } catch {}
+      if (endpoint.href.replace(/\/+$/, "") !== saved?.href.replace(/\/+$/, ""))
+        throw new Error("Enter a new API key to use a different compatible API base URL.");
+    }
+    const granted = await chrome.permissions.request({ origins: [endpoint.origin + "/*"] });
+    if (!granted) throw new Error("Allow access to this provider’s API host before using it.");
+    return address;
+  }
+  async function testModel() {
+    if ($("test-model").disabled) return;
+    const provider = $("provider").value, model = $("model").value.trim();
+    const target = { executionMode, provider, model, sessionId: agent?.sessionId,
+      configured: providerConfigured(provider), savedEndpoint: runtimeSettings.compatibleBaseUrl };
+    modelTestTarget = target;
+    testingModel = true;
+    renderModelControls();
+    modelTestStatus("pending", "Testing model…");
+    try {
+      if (!model) throw new Error("Enter a model ID to test.");
+      const payload = { executionMode, provider, model };
+      if (executionMode === "extension") {
+        const key = $("provider-key").value.trim();
+        if (key) payload.apiKey = key;
+        else if (!target.configured || $("clear-provider-key").checked)
+          throw new Error("Enter a provider API key to test this model.");
+        if (provider === "openai-compatible")
+          payload.compatibleBaseUrl = await requestCompatibleEndpoint(Boolean(key));
+      }
+      if (modelTestTarget !== target) return;
+      const { check } = await command("model-test", payload);
+      if (modelTestTarget !== target) return;
+      if (!check?.message) throw new Error("Model test unavailable. Reload TabPilot and try again.");
+      const elapsed = Number.isFinite(check.elapsedMs) ? ` (${check.elapsedMs} ms)` : "";
+      modelTestStatus(check.ok ? "success" : "error", `${model}${elapsed} · ${check.message}`);
+    } catch (error) {
+      if (modelTestTarget === target) modelTestStatus("error", error.message);
+    } finally {
+      testingModel = false;
+      renderModelControls();
+    }
   }
   function renderSavedCredential(id, configured, displayValue) {
     const saved = configured && !credentialEdits.has(id);
@@ -601,6 +681,7 @@
     });
   }
   function clearCredentialInputs() {
+    resetModelTest();
     credentialEdits.clear();
     $("provider-key").value = "";
     for (const id of Object.keys(credentialInputs)) $(id).value = "";
@@ -1219,7 +1300,11 @@
       notice(error.message);
     }
   });
-  $("execution-mode").addEventListener("change", () => { executionModeDirty = true; });
+  $("execution-mode").addEventListener("change", () => {
+    executionModeDirty = true;
+    resetModelTest();
+    renderModelControls();
+  });
   $("apply-execution-mode").addEventListener("click", async () => {
     $("apply-execution-mode").disabled = true;
     try {
@@ -1236,12 +1321,24 @@
     } catch (error) { notice(error.message); }
     finally { renderControls(); }
   });
-  $("settings-form").addEventListener("input", () => {
+  $("settings-form").addEventListener("input", (event) => {
     settingsDirty = true;
+    if (["model", "provider-key", "clear-provider-key", "compatible-base-url"].includes(event.target.id)) {
+      resetModelTest();
+      renderModelControls();
+    }
   });
+  for (const button of metaModels) {
+    button.addEventListener("click", () => {
+      $("model").value = button.dataset.model;
+      $("model").dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  }
+  $("test-model").addEventListener("click", testModel);
   $("download-directory").addEventListener("input", () => { settingsDirty = true; });
   $("provider").addEventListener("change", () => {
     settingsDirty = true;
+    resetModelTest();
     $("model").value = defaults[$("provider").value] || "";
     $("provider-key").value = "";
     credentialEdits.delete("provider-key");
@@ -1259,16 +1356,8 @@
           const value = $(id).value.trim();
           if (value) credentials[name] = value;
         }
-        if ($("provider").value === "openai-compatible") {
-          const address = $("compatible-base-url").value.trim();
-          if (!address) throw new Error("Enter the compatible provider’s HTTPS API base URL.");
-          const endpoint = new URL(address);
-          if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
-            throw new Error("Use an HTTPS API base URL without credentials, a query, or a fragment. Local HTTP providers need developer server mode.");
-          const granted = await chrome.permissions.request({ origins: [endpoint.origin + "/*"] });
-          if (!granted) throw new Error("Allow access to this provider’s API host before saving it.");
-          credentials.COMPATIBLE_BASE_URL = address;
-        }
+        if ($("provider").value === "openai-compatible")
+          credentials.COMPATIBLE_BASE_URL = await requestCompatibleEndpoint(Boolean(key) || $("clear-provider-key").checked);
         const clearCredentials = [];
         if ($("clear-provider-key").checked) clearCredentials.push(providerKeys[$("provider").value]);
         if ($("clear-telegram").checked) clearCredentials.push("TELEGRAM_BOT_TOKEN", "TABPILOT_TELEGRAM_CHAT_ID");

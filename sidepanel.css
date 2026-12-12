@@ -1065,6 +1065,14 @@ body.settings-open #new-chat {
 .saved-credential[hidden] { display: none; }
 .saved-credential-value { min-width: 0; overflow-wrap: anywhere; color: var(--success-text); font-size: 13px; }
 .saved-credential button { flex-shrink: 0; padding: 7px 12px; }
+#meta-models:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+#meta-models button { padding: 7px 10px; font-size: 12px; }
+#meta-models button[aria-pressed="true"] { border-color: var(--blue); background: var(--selected); color: var(--accent-text); }
+#test-model { margin-top: 10px; }
+#model-test-status { overflow-wrap: anywhere; font-size: 12px; }
+#model-test-status:empty { margin: 0; }
+#model-test-status[data-status="success"] { color: var(--success-text); }
+#model-test-status[data-status="error"] { color: var(--danger-text); }
 
 .activity-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .activity-hint, .activity-content details p { margin: 5px 0 0; font-size: 11px; line-height: 1.5; color: var(--muted); }

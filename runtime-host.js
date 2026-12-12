@@ -34,7 +34,12 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     if(message.type!=='tabpilot:runtime-command')return false;
     startWorker();
     const id=crypto.randomUUID();
-    const timer=setTimeout(()=>stopWorker(),30000);
+    const timer=setTimeout(()=>{
+        if(message.method!=='model-test') return stopWorker();
+        // A provider diagnostic must never interrupt a running browser task.
+        pendingAgentCommands.delete(id);
+        respond({ok:false,error:'The model test timed out. Try again.'});
+    },30000);
     pendingAgentCommands.set(id,{respond,timer});
     agentWorker.postMessage({id,method:message.method,payload:message.payload,context:message.context});
     return true;

@@ -140,7 +140,7 @@ test("Tasks keeps workers with their parent tab, safely renders prompts, and sub
     assert.equal(payload.allowResearch, false);
     assert.equal($("schedule-prompt").value, "");
 });
-async function panel({ initialActiveTab = 12, incognito = false, extraTabs = [], search = "", formatted = false, executionMode = "extension", configuredFields = [], savedValues = {}, rememberCredentials = false } = {}) {
+async function panel({ initialActiveTab = 12, incognito = false, extraTabs = [], search = "", formatted = false, executionMode = "extension", configuredFields = [], savedValues = {}, rememberCredentials = false, compatibleBaseUrl = "", modelTest } = {}) {
     const window = formatted ? new JSDOM(html).window : parseHTML(html).window;
     const document = window.document;
     // linkedom implements selected options but not HTMLSelectElement.value's setter.
@@ -149,7 +149,7 @@ async function panel({ initialActiveTab = 12, incognito = false, extraTabs = [],
         set(value) { for (const option of this.querySelectorAll("option")) option.toggleAttribute("selected", option.value === String(value)); }
     });
     let runtimeListener;
-    const runtime = { executionMode, configuredFields: [...configuredFields], rememberCredentials, savedValues, compatibleBaseUrl: "" };
+    const runtime = { executionMode, configuredFields: [...configuredFields], rememberCredentials, savedValues, compatibleBaseUrl };
     const activationListeners = [];
     const stored = {}, calls = [], queries = [];
     const agent = { revision: 1, status: "idle", runId: "run-1", events: [], historyAvailable: true, historyRevision: 0, settings: { provider: "meta", model: "fixture", maxTurns: 30, timeoutMs: 300000 }, providers: [{ id: "meta", configured: true }] };
@@ -165,6 +165,7 @@ async function panel({ initialActiveTab = 12, incognito = false, extraTabs = [],
             if (message.type === "tabpilot:access") { if (message.enabled) delete stored[`tab:${message.tabId}`]; else stored[`tab:${message.tabId}`] = false; return { ok: true, enabled: message.enabled }; }
             if (message.type === "tabpilot:agent") {
                 if (message.method === "runtime-settings") return { ok: true, runtime };
+                if (message.method === "model-test") return modelTest ? modelTest() : { ok: true, check: { ok: true, message: "Tool call and response verified.", elapsedMs: 42 } };
                 if (message.method === "runtime-configure") {
                     Object.assign(runtime, { executionMode: message.payload.executionMode || runtime.executionMode });
                     for (const name of Object.keys(message.payload.credentials || {})) if (!runtime.configuredFields.includes(name)) runtime.configuredFields.push(name);
@@ -488,6 +489,152 @@ test("switching to developer mode reveals pairing and hides extension credential
     assert.equal($("notification-settings").hidden, true);
     assert.equal($("send").disabled, true);
     assert.match($("settings-connection").textContent, /Start your local server/);
+});
+
+test("Meta suggestions preserve the saved model and test a draft with the saved key without saving", async () => {
+    const ui = await panel({ configuredFields: ["META_API_KEY"] }), $ = id => ui.document.getElementById(id);
+    await ui.dispatch("settings-button");
+    assert.equal($("model").value, "fixture");
+    assert.equal($("meta-models").hidden, false);
+    assert.equal($("meta-ember").getAttribute("aria-pressed"), "false");
+    $("provider").value = "openai";
+    await ui.dispatch("provider", "change");
+    assert.equal($("meta-models").hidden, true);
+    $("provider").value = "meta";
+    await ui.dispatch("provider", "change");
+    assert.equal($("model").value, "muse-ember-1.1");
+    await ui.dispatch("meta-spark");
+    assert.equal($("model").value, "muse-spark-1.3");
+    assert.equal($("meta-spark").getAttribute("aria-pressed"), "true");
+    await ui.dispatch("meta-ember");
+    assert.equal($("meta-ember").getAttribute("aria-pressed"), "true");
+    $("telegram-token").value = "other-fixture";
+    await ui.dispatch("test-model");
+    const payload = ui.calls.find(call => call.method === "model-test").payload;
+    assert.deepEqual(JSON.parse(JSON.stringify(payload)), { executionMode: "extension", provider: "meta", model: "muse-ember-1.1" });
+    assert.equal(ui.calls.some(call => call.method === "runtime-configure" || call.method === "settings"), false);
+    assert.equal($("model-test-status").getAttribute("role"), "status");
+    assert.equal($("model-test-status").dataset.status, "success");
+    assert.match($("model-test-status").textContent, /muse-ember-1\.1.*42 ms.*verified/);
+    ui.receive({ ...ui.agent, revision: 2 });
+    assert.equal($("model").value, "muse-ember-1.1");
+    assert.equal($("model-test-status").dataset.status, "success");
+    $("model").value = "custom-model";
+    await ui.dispatch("model", "input");
+    assert.equal($("meta-ember").getAttribute("aria-pressed"), "false");
+    assert.equal($("model-test-status").textContent, "");
+});
+
+test("model testing uses only the typed provider key, prevents duplicate requests across polls and drops stale feedback", async () => {
+    let finish;
+    const ui = await panel({ modelTest: () => new Promise(resolve => { finish = resolve; }) });
+    const $ = id => ui.document.getElementById(id);
+    await ui.dispatch("settings-button");
+    await ui.dispatch("provider-key-change");
+    $("provider-key").value = " transient-fixture ";
+    await ui.dispatch("provider-key", "input");
+    $("model").value = " custom-id ";
+    await ui.dispatch("model", "input");
+    await ui.dispatch("test-model");
+    ui.receive({ ...ui.agent, revision: 2 });
+    assert.equal($("test-model").disabled, true);
+    assert.equal($("model-test-status").dataset.status, "pending");
+    await ui.dispatch("test-model");
+    const tests = ui.calls.filter(call => call.method === "model-test");
+    assert.equal(tests.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(tests[0].payload)), { executionMode: "extension", provider: "meta", model: "custom-id", apiKey: "transient-fixture" });
+    $("provider-key").value = "different-fixture";
+    await ui.dispatch("provider-key", "input");
+    finish({ ok: true, check: { ok: true, message: "Stale result", elapsedMs: 80 } });
+    await flush();
+    assert.equal($("test-model").disabled, false);
+    assert.equal($("model-test-status").textContent, "");
+    await ui.dispatch("test-model");
+    finish({ ok: true, check: { ok: false, message: "Unsupported tool <img src=x>", elapsedMs: 120 } });
+    await flush();
+    assert.equal($("model-test-status").dataset.status, "error");
+    assert.match($("model-test-status").textContent, /Unsupported tool/);
+    assert.equal($("model-test-status").querySelector("img"), null);
+    assert.doesNotMatch($("settings-view").textContent, /transient-fixture|different-fixture/);
+});
+
+test("compatible model tests validate HTTPS, require a fresh key for a new endpoint and request only its host", async () => {
+    const ui = await panel({ configuredFields: ["COMPATIBLE_API_KEY"], compatibleBaseUrl: "https://old.example/v1" });
+    const $ = id => ui.document.getElementById(id);
+    await ui.dispatch("settings-button");
+    $("provider").value = "openai-compatible";
+    await ui.dispatch("provider", "change");
+    $("model").value = "custom-id";
+    $("compatible-base-url").value = "http://new.example/v1";
+    await ui.dispatch("test-model");
+    assert.match($("model-test-status").textContent, /HTTPS/);
+    $("compatible-base-url").value = "https://new.example/v1";
+    await ui.dispatch("compatible-base-url", "input");
+    await ui.dispatch("test-model");
+    assert.match($("model-test-status").textContent, /new API key/);
+    await ui.dispatch("settings-form", "submit");
+    assert.match($("notice").textContent, /new API key/);
+    assert.equal(ui.calls.some(c => c.permissionRequest || c.method === "model-test" || c.method === "runtime-configure"), false);
+    await ui.dispatch("provider-key-change");
+    $("provider-key").value = "fresh-fixture";
+    await ui.dispatch("provider-key", "input");
+    const grant = ui.chrome.permissions.request;
+    ui.chrome.permissions.request = async () => false;
+    await ui.dispatch("test-model");
+    assert.match($("model-test-status").textContent, /Allow access/);
+    assert.equal(ui.calls.some(c => c.method === "model-test"), false);
+    ui.chrome.permissions.request = grant;
+    await ui.dispatch("test-model");
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(c => c.permissionRequest).permissionRequest)), { origins: ["https://new.example/*"] });
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(c => c.method === "model-test").payload)), {
+        executionMode: "extension", provider: "openai-compatible", model: "custom-id",
+        apiKey: "fresh-fixture", compatibleBaseUrl: "https://new.example/v1"
+    });
+});
+
+test("compatible tests reuse a matching saved key and cancel a changed draft during the permission prompt", async () => {
+    const ui = await panel({ configuredFields: ["COMPATIBLE_API_KEY"], compatibleBaseUrl: "https://OLD.example:443/v1/" });
+    const $ = id => ui.document.getElementById(id);
+    await ui.dispatch("settings-button");
+    $("provider").value = "openai-compatible";
+    await ui.dispatch("provider", "change");
+    $("model").value = "custom-id";
+    $("compatible-base-url").value = "https://old.example/v1";
+    await ui.dispatch("compatible-base-url", "input");
+    await ui.dispatch("test-model");
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(c => c.method === "model-test").payload)), {
+        executionMode: "extension", provider: "openai-compatible", model: "custom-id", compatibleBaseUrl: "https://old.example/v1"
+    });
+    let grant;
+    ui.chrome.permissions.request = () => new Promise(resolve => { grant = resolve; });
+    await ui.dispatch("test-model");
+    $("compatible-base-url").value = "https://different.example/v1";
+    await ui.dispatch("compatible-base-url", "input");
+    grant(true);
+    await flush();
+    assert.equal(ui.calls.filter(c => c.method === "model-test").length, 1);
+    assert.equal($("model-test-status").textContent, "");
+    assert.equal($("test-model").disabled, false);
+});
+
+test("developer server tests never include extension credentials or URLs and show command failures inline", async () => {
+    const ui = await panel({ executionMode: "bridge", modelTest: () => ({ ok: false, error: "No key configured on the server." }) });
+    const $ = id => ui.document.getElementById(id);
+    await ui.dispatch("settings-button");
+    $("provider").value = "openai-compatible";
+    await ui.dispatch("provider", "change");
+    $("model").value = "custom-id";
+    $("provider-key").value = "hidden-fixture";
+    $("compatible-base-url").value = "https://hidden.example/v1";
+    $("clear-provider-key").checked = true;
+    await ui.dispatch("test-model");
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(c => c.method === "model-test").payload)), {
+        executionMode: "bridge", provider: "openai-compatible", model: "custom-id"
+    });
+    assert.equal(ui.calls.some(c => c.permissionRequest), false);
+    assert.equal($("model-test-status").dataset.status, "error");
+    assert.match($("model-test-status").textContent, /No key configured on the server/);
+    assert.equal($("test-model").disabled, false);
 });
 
 test("provider changes discard an unsaved key so it cannot be sent to another provider", async () => {

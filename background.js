@@ -66,6 +66,14 @@ async function runtimeAgent(method,payload={}) {
     }
     await runtimeConfigurationQueue;
     const mode=await getExecutionMode();
+    if(method==='model-test') {
+        if(payload.executionMode!==mode) throw new Error('Execution mode changed. Reopen Settings and test again.');
+        // Never forward extension drafts to the developer server, including after a mode switch.
+        if(mode==='bridge') {
+            if(payload.apiKey!==undefined || payload.compatibleBaseUrl!==undefined) throw new Error('Developer mode uses the server’s provider settings.');
+            return requestAgent(method,{executionMode:mode,provider:payload.provider,model:payload.model});
+        }
+    }
     if(method==='runtime-settings') {
         if(!extensionRuntimeSupported()) return {ok:true,runtime:{executionMode:mode,configuredFields:[],rememberCredentials:false,compatibleBaseUrl:''}};
         const response=await requestExtension(method);
@@ -238,7 +246,7 @@ function requestAgent(method, payload = {}) {
     if (agentRequests.size >= 8) return Promise.reject(new Error("Wait for the previous agent command."));
     const id = crypto.randomUUID();
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { agentRequests.delete(id); reject(new Error("Agent command timed out. Restart the bridge if it is out of date.")); }, 10000);
+        const timer = setTimeout(() => { agentRequests.delete(id); reject(new Error("Agent command timed out. Restart the bridge if it is out of date.")); }, method === "model-test" ? 25000 : 10000);
         agentRequests.set(id, { resolve, reject, timer });
         bridgeSocket.send(JSON.stringify({ type: "agent-request", id, method, payload }));
     });
@@ -303,7 +311,7 @@ async function connectBridge(token) {
                 if (pending) {
                     clearTimeout(pending.timer);
                     agentRequests.delete(message.id);
-                    if (message.ok) { if (message.state) publishAgentState(message.state); pending.resolve({ ok: true, state: message.state, history: message.history }); }
+                    if (message.ok) { if (message.state) publishAgentState(message.state); pending.resolve({ ok: true, state: message.state, history: message.history, check: message.check }); }
                     else pending.reject(new Error(message.error || "Agent request failed."));
                 }
                 return;

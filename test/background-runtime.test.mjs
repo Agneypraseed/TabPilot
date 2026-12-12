@@ -25,7 +25,10 @@ function setup({localValues={},jobs=[],unsupported=false,notificationSend=async(
   constructor(url){this.url=url;this.readyState=1;this.sent=[];sockets.push(this);queueMicrotask(()=>this.onopen?.());}
   send(raw){const message=JSON.parse(raw);this.sent.push(message);
    if(message.type==='authenticate')queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({type:'ready'})}));
-   if(message.type==='agent-request')queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({type:'agent-response',id:message.id,ok:true,state:{sessionId:'bridge-test',revision:1,jobs:[],requests:[],settings:{soundAlerts:false}}})}));
+   if(message.type==='agent-request'){
+    const result=message.method==='model-test'?{check:{ok:true,message:'Verified',elapsedMs:56}}:{state:{sessionId:'bridge-test',revision:1,jobs:[],requests:[],settings:{soundAlerts:false}}};
+    queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({type:'agent-response',id:message.id,ok:true,...result})}));
+   }
   }
   close(){this.readyState=3;this.onclose?.();}
  }
@@ -81,6 +84,24 @@ test('explicit developer mode suspends extension execution, pairs the optional b
  assert.equal(worker.local.extensionExecutionMode,'extension');assert.equal(worker.sockets[0].readyState,3);
  assert.ok(worker.messages.some(message=>message.method==='activate'&&message.context.enabled));
  assert.equal((await worker.request({type:'tabpilot:ui-state'})).executionMode,'extension');
+});
+
+test('switching execution mode cannot send extension test credentials to the developer server',async()=>{
+ const worker=setup();
+ const tryModel=payload=>worker.request({type:'tabpilot:agent',method:'model-test',payload});
+ const selection={provider:'meta',model:'muse-ember-1.1'};
+ const draft={...selection,executionMode:'extension',apiKey:'extension-only'};
+ assert.equal((await tryModel(draft)).ok,true);
+ assert.deepEqual(worker.messages.find(m=>m.method==='model-test').payload,draft);
+ await worker.request({type:'tabpilot:agent',method:'runtime-configure',payload:{executionMode:'bridge'}});
+ await worker.request({type:'tabpilot:connect',token});
+ assert.equal((await tryModel(draft)).ok,false);
+ assert.equal((await tryModel({...draft,executionMode:'bridge'})).ok,false);
+ const bridge={...selection,executionMode:'bridge'};
+ const result=await tryModel(bridge);
+ assert.equal(result.check.ok,true);
+ assert.equal(result.check.elapsedMs,56);
+ assert.deepEqual(worker.sockets[0].sent.filter(m=>m.method==='model-test').map(m=>m.payload),[bridge]);
 });
 
 test('background rejects webpage and foreign senders before dispatching agent or runtime work',async()=>{

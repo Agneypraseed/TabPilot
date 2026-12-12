@@ -4,6 +4,7 @@ import { ExtensionDatabaseStorage, migrateExtensionData } from './extension-data
 import { Notifications, notificationInputSchema } from './notifications.mjs';
 import { ExtensionTaskStore, ExtensionTraceHistory } from './extension-storage.mjs';
 import { createConfiguredModel } from './agent-models.mjs';
+import { validateExtensionEndpoint } from './model-check.mjs';
 import { runBrowserAgent } from './agent-runner.mjs';
 import { createExtensionBrowserTools } from './extension-browser-tools.mjs';
 
@@ -40,7 +41,7 @@ export async function createExtensionRuntime({ rpc, scope, profileId, onState = 
         store:new ExtensionTaskStore(database,{...storageLimits,sanitize:record=>trace.clean(record)}),
         browser:(method,tabId,params)=>rpc('browser',{method,tabId,params}),
         notifications,
-        serviceOptions:{env, allowUnconfiguredSettings:true, settings:persistent.extensionAgentSettings ?? {provider:'openai',model:'gpt-6-luna',maxTurns:30,timeoutMs:300000,approvalMode:'important',soundAlerts:true,downloadDirectory:'/browser/downloads'},
+        serviceOptions:{env, executionMode:'extension', allowUnconfiguredSettings:true, settings:persistent.extensionAgentSettings ?? {provider:'openai',model:'gpt-6-luna',maxTurns:30,timeoutMs:300000,approvalMode:'important',soundAlerts:true,downloadDirectory:'/browser/downloads'},
             traceStore:trace,
             configure:values=>configure(values,{browser:true}),
             saveSettings:settings=>local.set({extensionAgentSettings:settings}),
@@ -68,8 +69,7 @@ export async function createExtensionRuntime({ rpc, scope, profileId, onState = 
         for(const name of input.clearCredentials??[]) delete next[name];
         for(const [key,value] of Object.entries(input.credentials??{})) if(value) next[key]=value;
         if(next.COMPATIBLE_BASE_URL) {
-            const url=new URL(next.COMPATIBLE_BASE_URL);
-            if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash) throw new Error('Use an HTTPS compatible API URL without credentials, query, or fragment. Local endpoints are available in Developer bridge mode.');
+            validateExtensionEndpoint(next.COMPATIBLE_BASE_URL,env.COMPATIBLE_BASE_URL,next.COMPATIBLE_API_KEY && !input.credentials?.COMPATIBLE_API_KEY);
         }
         const remember=input.rememberCredentials??rememberCredentials;
         // Persist the destination first: a storage failure never silently deletes
@@ -105,9 +105,14 @@ export async function createExtensionRuntime({ rpc, scope, profileId, onState = 
             payload={...payload,scope};
         }
         const result=await manager.command(method,payload);
-        return method.startsWith('history-')?{ok:true,...result}:{ok:true,state:result.jobs ? runtimeState(result) : snapshot()};
+        return method==='model-test'||method.startsWith('history-')?{ok:true,...result}:{ok:true,state:result.jobs ? runtimeState(result) : snapshot()};
     }
-    return {manager,snapshot,command(...args){const operation=commandQueue.then(()=>command(...args));commandQueue=operation.catch(()=>{});return operation;},close:async()=>{await manager.close();if(database.kind==='indexeddb')await database.close();}};
+    return {manager,snapshot,command(...args){
+        const operation=commandQueue.then(()=>command(...args));
+        // Wait for earlier saves, but never block controls or approvals on a provider test.
+        if(args[0]!=='model-test') commandQueue=operation.catch(()=>{});
+        return operation;
+    },close:async()=>{await manager.close();if(database.kind==='indexeddb')await database.close();}};
 }
 
 // Exporting the factory keeps the lifecycle and credentials testable with

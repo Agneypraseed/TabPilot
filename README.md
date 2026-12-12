@@ -15,8 +15,11 @@ An optional developer server exposes the browser to external CLI and Model Conte
 Use desktop Chrome 118 or newer. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select this project folder. The checkout includes the bundled browser runtime; no Node.js process is required to use it.
 
 1. Open TabPilot from the toolbar, then **Settings**.
-2. Choose a provider and enter its model ID and your own API key. Compatible providers also need their API base URL.
-3. Save settings, choose a web tab, and enter a task.
+2. Choose a provider, model ID and API key. For Meta, choose **Muse Ember 1.1** (`muse-ember-1.1`), **Muse Spark 1.3** or enter a custom ID. Compatible providers also need their API base URL.
+3. Optionally select **Test model** to check that the model can call a tool and report its result. TabPilot shows the outcome and elapsed time.
+4. Save settings, choose a web tab, and enter a task.
+
+**Test model** uses a random reference on a sample card. It sends no tab content, creates no task or History entry, and leaves saved settings unchanged. Your provider may charge for the test. The extension uses the entered key or the saved key for that provider. If you change a compatible provider’s base URL, enter its key again. In developer server mode, the test uses the server’s own credentials.
 
 Choose **Settings → Appearance** to switch between white Light, light Green, black Dark, and System. System follows your device’s light or dark appearance. Your choice saves immediately on this device, updates open panels, and stays across tabs, new chats, and browser restarts.
 
@@ -53,7 +56,7 @@ The server reads its own provider credentials from ignored `.env.local`; use `.e
 npm run cli -- tabs
 npm run cli -- snapshot <tab-id>
 npm run cli -- help
-npm run agent -- --provider meta --model muse-spark-1.3 "Summarize this page"
+npm run agent -- --provider meta --model muse-ember-1.1 "Summarize this page"
 ```
 
 For an external MCP client, launch `mcp.mjs` with Node.js from this checkout. The MCP process uses the authenticated local bridge; do not put the pairing token in the client's configuration. External clients manage their own approvals.
@@ -95,3 +98,5 @@ The developer MCP server also offers `notifications_status` and `notifications_s
 ## Development
 
 Run `npm test` for the automated suite. Run `npm run build:extension` after changing bundled runtime sources; commit the generated browser assets with the source change. The local practice page is available with `npm run practice`.
+
+For a live Meta test with the developer server, pair the extension, open a fresh practice page and run `npm run verify:meta -- muse-ember-1.1`. This uses your Meta API key, submits a disposable order on the local practice page and exercises screenshot-based controls.

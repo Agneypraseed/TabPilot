@@ -341,6 +341,10 @@
             <option value="openai-compatible">OpenAI compatible</option></select
           ><label for="model">Model</label
           ><input id="model" required maxlength="150" placeholder="Model ID" />
+          <div id="meta-models" role="group" aria-label="Suggested Meta models" hidden>
+            <button type="button" class="secondary" id="meta-ember" data-model="muse-ember-1.1" aria-pressed="false">Muse Ember 1.1</button>
+            <button type="button" class="secondary" id="meta-spark" data-model="muse-spark-1.3" aria-pressed="false">Muse Spark 1.3</button>
+          </div>
           <div id="extension-credentials">
             <label for="provider-key">Provider API key</label>
             <input id="provider-key" type="password" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="Enter your API key" />
@@ -352,6 +356,9 @@
             </div>
           </div>
           <p id="provider-help" class="help">Enter your own key. Saved keys stay masked and can be replaced with Change.</p>
+          <button type="button" class="secondary" id="test-model" aria-describedby="model-test-help" disabled>Test model</button>
+          <p class="help" id="model-test-help">Checks tool calling with sample data. Your provider may charge for this test. No tab content is sent and no settings are saved.</p>
+          <p class="help" id="model-test-status" role="status" aria-live="polite"></p>
         </section>
         <section id="notification-settings" class="settings-section">
           <h3>Telegram and email alerts</h3>

@@ -13,7 +13,8 @@ async function main() {
     const state = async () => (await fetch("http://127.0.0.1:4322/api/state")).json();
     const baseline = await state();
     assert.equal(baseline.visualCompleted, false, "Restart npm run practice before repeating verification, to reset visual completion state.");
-    const configured = await createConfiguredModel({ ...process.env, AGENT_PROVIDER: "meta", AGENT_MODEL: "muse-spark-1.3" });
+    const model = process.argv[2]?.trim() || "muse-spark-1.3";
+    const configured = await createConfiguredModel({ ...process.env, AGENT_PROVIDER: "meta", AGENT_MODEL: model });
     const report = { provider: configured.provider, model: configured.modelId, tabId: tab.id, cases: [] };
     const run = async (name, prompt) => {
         console.log(`Testing ${name} with ${configured.modelId}`);

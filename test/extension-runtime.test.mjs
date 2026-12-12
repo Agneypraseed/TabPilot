@@ -28,6 +28,112 @@ const secret='test-provider-key-not-for-display';
 const settings={provider:'openai',model:'test-model',maxTurns:8,timeoutMs:60000,approvalMode:'important',soundAlerts:false,downloadDirectory:'/browser/downloads'};
 async function until(check){for(let n=0;n<500;n++){if(check())return;await new Promise(r=>setTimeout(r,5));}assert.fail('Task did not settle');}
 
+const ember={executionMode:'extension',provider:'meta',model:'muse-ember-1.1'};
+const toolRequest=()=>({usage:new Usage({requests:1}),output:[{type:'function_call',callId:'check1',name:'read_test_card',arguments:'{"color":"blue"}'}]});
+const reply=text=>({usage:new Usage({requests:1}),output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text}]}]});
+
+test('model test verifies a fresh tool result using a draft or stored key without tab, task or storage access',async t=>{
+ const f=fixture(),requests=[],configs=[];let closed=0;
+ f.data.session.extensionSessionCredentials={META_API_KEY:secret,OPENAI_API_KEY:'another-key',TELEGRAM_BOT_TOKEN:'unused'};
+ const model={async getResponse(request){
+  const input=JSON.stringify(request.input);
+  requests.push({tools:request.tools.map(tool=>tool.name),input});
+  const reference=input.match(/TP-[0-9A-F]{8}/)?.[0];
+  return reference?reply(reference):toolRequest();
+ }};
+ const runtime=await createExtensionRuntime({...f,enabled:false,configure:async(env,options)=>{
+  configs.push({env,options});return {model,close:async()=>{closed++;}};
+ }});t.after(()=>runtime.close());
+ const before=runtime.snapshot();f.operations.length=0;
+ for(const apiKey of ['temporary-key',undefined]){
+  const response=await runtime.command('model-test',{...ember,apiKey});
+  assert.equal(response.ok,true);
+  assert.equal(response.check.ok,true,response.check.message);
+  assert.equal(response.check.message,'Tool call and response verified.');
+  assert.ok(response.check.elapsedMs>=0);
+  assert.deepEqual(configs.at(-1),{env:{AGENT_PROVIDER:'meta',AGENT_MODEL:ember.model,META_API_KEY:apiKey??secret},options:{browser:true}});
+  assert.doesNotMatch(requests.at(-2).input,/TP-[0-9A-F]{8}/);
+  assert.match(requests.at(-1).input,/TP-[0-9A-F]{8}/);
+ }
+ assert.equal(closed,2);
+ assert.equal(requests.length,4);
+ for(const request of requests)assert.deepEqual(request.tools,['read_test_card']);
+ assert.doesNotMatch(JSON.stringify(requests),/temporary-key|test-provider-key|Example Domain/);
+ assert.deepEqual(f.operations,[]);
+ assert.deepEqual(runtime.snapshot(),before);
+});
+
+test('model test rejects missing keys and never reuses saved credentials at a different endpoint',async t=>{
+ const f=fixture(),configs=[];
+ const runtime=await createExtensionRuntime({...f,enabled:false,configure:async env=>{
+  configs.push(env);throw Object.assign(new Error('echo '+env.COMPATIBLE_API_KEY),{status:401});
+ }});t.after(()=>runtime.close());
+ await assert.rejects(runtime.command('model-test',ember),/API key/);
+ await assert.rejects(runtime.command('model-test',{...ember,executionMode:'bridge'}),/execution mode/);
+ const original='https://example.com/v1',changed='https://other.example/v1';
+ await runtime.command('runtime-configure',{credentials:{COMPATIBLE_BASE_URL:original,COMPATIBLE_API_KEY:secret}});
+ const selection={...ember,provider:'openai-compatible',compatibleBaseUrl:changed};
+ await assert.rejects(runtime.command('model-test',selection),/key again/);
+ await assert.rejects(runtime.command('runtime-configure',{credentials:{COMPATIBLE_BASE_URL:changed}}),/key again/);
+ await assert.rejects(runtime.command('model-test',{...selection,apiKey:'other',compatibleBaseUrl:'http://localhost:9000'}),/HTTPS/);
+ assert.equal(configs.length,0);
+ for(const overrides of [{compatibleBaseUrl:original+'/'},{apiKey:'replacement'}]){
+  const {check}=await runtime.command('model-test',{...selection,...overrides});
+  assert.equal(check.ok,false);assert.match(check.message,/Access denied/);
+  assert.doesNotMatch(JSON.stringify(check),/echo|test-provider-key|replacement/);
+ }
+ assert.deepEqual(configs.map(env=>env.COMPATIBLE_API_KEY),[secret,'replacement']);
+ assert.equal(runtime.snapshot().runtime.compatibleBaseUrl,original);
+});
+
+test('model tests prevent duplicate requests, leave controls responsive and reject unchecked or incorrect replies',async t=>{
+ const f=fixture();let unblock,turn=0,closed=0;
+ const model={async getResponse(){
+  turn++;
+  if(turn===1)await new Promise(resolve=>{unblock=resolve;});
+  if(turn===2)return toolRequest();
+  return reply('invented result');
+ }};
+ const runtime=await createExtensionRuntime({...f,enabled:false,configure:async()=>({model,close:async()=>{closed++;}})});
+ t.after(()=>runtime.close());
+ const testModel=()=>runtime.command('model-test',{...ember,apiKey:secret});
+ const first=testModel();
+ await until(()=>unblock);
+ try{
+  assert.equal((await runtime.command('state')).state.status,'idle');
+  await assert.rejects(testModel(),/already running/);
+ }finally{unblock();}
+ const missing=(await first).check;
+ assert.equal(missing.ok,false);assert.match(missing.message,/without calling/);
+ const wrong=(await testModel()).check;
+ assert.equal(wrong.ok,false);assert.match(wrong.message,/expected reference/);
+ assert.equal(closed,2);
+});
+
+test('model test times out an unresponsive provider and releases the next check without exposing cleanup errors',async t=>{
+ const f=fixture(),started=Promise.withResolvers(),pending=Promise.withResolvers();
+ let attempts=0,closed=0;
+ const model={async getResponse(request){
+  if(attempts===1){started.resolve(request.signal);return pending.promise;}
+  return reply('no tool');
+ }};
+ const runtime=await createExtensionRuntime({...f,enabled:false,configure:async()=>{
+  attempts++;
+  return {model,close:async()=>{closed++;throw new Error('cleanup '+secret);}};
+ }});t.after(()=>runtime.close());
+ t.mock.timers.enable({apis:['setTimeout']});
+ const first=runtime.command('model-test',{...ember,apiKey:secret});
+ const signal=await started.promise;
+ t.mock.timers.tick(20000);
+ const {check}=await first;
+ assert.equal(check.ok,false);assert.match(check.message,/timed out/);
+ assert.equal(signal.aborted,true);
+ pending.resolve(reply('late answer'));
+ const retry=await runtime.command('model-test',{...ember,apiKey:secret});
+ assert.match(retry.check.message,/without calling/);
+ assert.equal(closed,2);
+});
+
 test('History deletion and saved retention are scoped to the current browser profile',async t=>{
  const f=fixture();
  const database=new ExtensionDatabaseStorage({indexedDB:new IDBFactory(),name:'retention-'+randomUUID()});

@@ -302,6 +302,7 @@ export class TaskManager {
         const view = requestedView === undefined ? undefined : viewSchema.parse(requestedView);
         const state = () => this.snapshot(view);
         if (method === "state") return state();
+        if (method === "model-test") return this.preferences.command(method, payload);
         if (method.startsWith("history-")) return this.history(method, payload);
         if (method === "settings") {
             if (this.active) throw new Error("Stop active tasks before changing model settings.");

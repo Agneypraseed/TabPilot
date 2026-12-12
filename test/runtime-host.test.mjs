@@ -24,6 +24,17 @@ test('offscreen host resolves commands and clears their timeout without ending t
  assert.equal((await promise).state.status,'idle');assert.equal(h.timers.size,0);assert.equal(worker.terminated,undefined);
 });
 
+test('a model test timeout leaves other agent commands and the worker running',async()=>{
+ const h=host(),test=h.request({type:'tabpilot:runtime-command',method:'model-test'});
+ const state=h.request({type:'tabpilot:runtime-command',method:'state'});
+ const worker=h.workers[0];
+ [...h.timers.values()][0]();
+ assert.match((await test).error,/timed out/);
+ assert.equal(worker.terminated,undefined);
+ await worker.onmessage({data:{id:worker.sent[1].id,result:{ok:true,state:{status:'running'}}}});
+ assert.equal((await state).state.status,'running');
+});
+
 test('offscreen host rejects content scripts, foreign senders and extension pages that bypass the background',async()=>{
  const h=host();
  for(const sender of [{id:'fixture',tab:{id:12},url:'https://example.com/'},{id:'foreign'},{id:'fixture',url:'chrome-extension://fixture/sidepanel.html'}]) {

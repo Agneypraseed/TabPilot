@@ -78,6 +78,47 @@ async function pair(port, candidate = token, historyScope) {
     return socket;
 }
 
+test("paired model tests use only the server key and return a safe check without changing saved settings", {timeout: 5000}, async t => {
+    const configs = [];
+    const service = new AgentService({
+        env: { META_API_KEY: "server-key", OPENAI_API_KEY: "unrelated-key" },
+        configure: async values => {
+            configs.push(values);
+            throw Object.assign(new Error("quota for server-key"), { status: 429 });
+        }
+    });
+    const { port } = await setup(t, { agentService: service });
+    const socket = await pair(port);
+    t.after(() => socket.close());
+    const send = payload => new Promise(resolve => {
+        const id = randomUUID();
+        const listener = raw => {
+            const message = JSON.parse(raw);
+            if (message.type === "agent-response" && message.id === id) {
+                socket.off("message", listener);
+                resolve(message);
+            }
+        };
+        socket.on("message", listener);
+        socket.send(JSON.stringify({ type: "agent-request", id, method: "model-test", payload }));
+    });
+    const before = service.snapshot();
+    const selection = { executionMode: "bridge", provider: "meta", model: "muse-ember-1.1" };
+    for (const extra of [{ apiKey: "client-key" }, { compatibleBaseUrl: "https://example.com" }, { executionMode: "extension" }]) {
+        const rejected = await send({ ...selection, ...extra });
+        assert.equal(rejected.ok, false);
+        assert.doesNotMatch(JSON.stringify(rejected), /client-key/);
+    }
+    const result = await send(selection);
+    assert.equal(result.ok, true);
+    assert.equal(result.check.ok, false);
+    assert.match(result.check.message, /quota/);
+    assert.doesNotMatch(JSON.stringify(result), /server-key/);
+    assert.equal(result.state, undefined);
+    assert.deepEqual(configs, [{ META_API_KEY: "server-key", AGENT_PROVIDER: "meta", AGENT_MODEL: selection.model }]);
+    assert.deepEqual(service.snapshot(), before);
+});
+
 test("bridge archives workspace and external activity without crossing tab or browser history", { timeout: 15000 }, async t => {
     const root = fileURLToPath(new URL("../.tabpilot/", import.meta.url));
     await mkdir(root, { recursive: true });
